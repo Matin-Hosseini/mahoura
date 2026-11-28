@@ -563,3 +563,190 @@
     animation: none;
   }
 }
+
+/* The room is a cinema first: compact invitation, separate scrollable chat. */
+.roomActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.inviteCompact {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+  align-items: center;
+}
+.room .inviteCompact input {
+  width: 112px;
+  padding: 8px 10px;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.inviteCompact button {
+  padding: 9px 11px;
+  font-size: 12px;
+}
+.roomGrid {
+  align-items: start;
+}
+.chat {
+  position: sticky;
+  top: 16px;
+  height: clamp(460px, 72dvh, 760px);
+  max-height: none;
+  min-height: 0;
+  justify-content: space-between;
+  gap: 12px;
+}
+.chat header,
+.chatBottom {
+  flex-shrink: 0;
+}
+.chatBottom {
+  display: grid;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid #3c333e;
+}
+.messages {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  overscroll-behavior: contain;
+}
+.composer input {
+  min-width: 0;
+}
+.composer button {
+  padding-inline: 12px;
+}
+.theater {
+  grid-template-columns: minmax(0, 1fr);
+}
+.theater .chat {
+  position: static;
+  height: 440px;
+}
+.playlist {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  background: #1d1b23;
+  border: 1px solid #3c333e;
+  border-radius: 14px;
+}
+.playlistHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.playlistHeader h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 18px;
+}
+.playlistHeader h2 small {
+  color: #b4a9b5;
+  font-size: 12px;
+  font-weight: 400;
+}
+.autoNext {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #c9c1cb;
+}
+.room .autoNext input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: #e9a1b5;
+  padding: 0;
+  flex-shrink: 0;
+}
+.queueList {
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  max-height: 340px;
+  overflow: auto;
+}
+.queueItem {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 0;
+  border-top: 1px solid #3c333e;
+}
+.queueNumber {
+  color: #b4a9b5;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.queueName {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.queueName strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.queueName small {
+  color: #b4a9b5;
+  font-size: 11px;
+}
+.queueName progress {
+  height: 5px;
+}
+.queueActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.queueActions button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 7px;
+  background: #302a35;
+  color: #f7f1f1;
+  font-size: 16px;
+  cursor: pointer;
+}
+.queueActions button:hover:not(:disabled) {
+  background: #493142;
+}
+.queueActions button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+@media (max-width: 850px) {
+  .chat {
+    position: static;
+    height: 480px;
+  }
+}
+@media (max-width: 440px) {
+  .queueItem {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .queueActions {
+    margin-left: auto;
+  }
+}
