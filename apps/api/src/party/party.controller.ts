@@ -143,13 +143,50 @@ export class PartyController {
     return this.party.reserve(id, credential(req, id), body ?? {});
   }
 
-  @Put(':id/video')
-  async upload(
+  @Post(':id/queue')
+  @HttpCode(200)
+  enqueue(@Param('id') id: string, @Req() req: Request, @Body() body: Record<string, unknown>) {
+    return this.party.enqueue(id, credential(req, id), body ?? {});
+  }
+
+  @Post(':id/queue/select')
+  @HttpCode(200)
+  selectQueued(
     @Param('id') id: string,
+    @Req() req: Request,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.party.selectQueued(id, credential(req, id), body ?? {});
+  }
+
+  @Post(':id/queue/move')
+  @HttpCode(200)
+  moveQueued(@Param('id') id: string, @Req() req: Request, @Body() body: Record<string, unknown>) {
+    return this.party.moveQueued(id, credential(req, id), body ?? {});
+  }
+
+  @Delete(':id/queue/:filmId')
+  removeQueued(@Param('id') id: string, @Param('filmId') filmId: string, @Req() req: Request) {
+    return this.party.removeQueued(id, credential(req, id), filmId);
+  }
+
+  @Put(':id/queue/:filmId')
+  async uploadQueued(
+    @Param('id') id: string,
+    @Param('filmId') filmId: string,
     @Query('offset') offset: string,
-    @Query('v') version: string | undefined,
     @Req() req: Request,
   ) {
+    return this.party.uploadQueued(
+      id,
+      credential(req, id),
+      filmId,
+      Number(offset),
+      await this.chunk(req, offset),
+    );
+  }
+
+  private async chunk(req: Request, offset: string) {
     if (req.headers['content-type'] !== 'application/octet-stream' || !/^\d+$/.test(offset ?? ''))
       throw new BadRequestException('Expected a binary chunk and numeric offset.');
     const chunks: Buffer[] = [];
@@ -159,11 +196,21 @@ export class PartyController {
       if (length > CHUNK_BYTES) throw new BadRequestException('Chunk exceeds 4 MiB.');
       chunks.push(chunk);
     }
+    return Buffer.concat(chunks);
+  }
+
+  @Put(':id/video')
+  async upload(
+    @Param('id') id: string,
+    @Query('offset') offset: string,
+    @Query('v') version: string | undefined,
+    @Req() req: Request,
+  ) {
     return this.party.upload(
       id,
       credential(req, id),
       Number(offset),
-      Buffer.concat(chunks),
+      await this.chunk(req, offset),
       videoVersion(version),
     );
   }

@@ -255,13 +255,101 @@ try {
     status: 206,
   });
   assert.deepEqual(Buffer.from(await nextRange.arrayBuffer()), Buffer.from([9]));
+  // The queued upload must not disturb the current film or its guest session.
+  const queuedMeta = { ...metadata, name: 'queued-third.mp4' };
+  const removedMeta = { ...nextMetadata, name: 'queued-fourth.mp4' };
+  const queueUrl = `${room}/queue`;
+  await call(queueUrl, { method: 'POST', cookie: guest, json: queuedMeta, status: 403 });
+  const third = await json(queueUrl, { method: 'POST', cookie: host, json: queuedMeta });
+  const fourth = await json(queueUrl, { method: 'POST', cookie: host, json: removedMeta });
+  const queuePut = (film, offset, body, session = host, status = 200) =>
+    call(`${queueUrl}/${film.id}?offset=${offset}`, {
+      method: 'PUT',
+      cookie: session,
+      body,
+      headers: { 'Content-Type': 'application/octet-stream' },
+      status,
+    });
+  const selection = { id: third.id, version: next.video.version };
+  await call(`${queueUrl}/select`, { method: 'POST', cookie: guest, json: selection, status: 403 });
+  await call(`${queueUrl}/select`, { method: 'POST', cookie: host, json: selection, status: 409 });
+  await queuePut(third, 0, sample, guest, 403);
+  await queuePut(third, 1, sample.subarray(0, 12), host, 409);
+  await queuePut(third, 0, sample.subarray(0, 12));
+  const queueResume = await json(queueUrl, { method: 'POST', cookie: host, json: queuedMeta });
+  assert.equal(queueResume.id, third.id);
+  assert.equal(queueResume.uploaded, 12);
+  await queuePut(third, 12, sample.subarray(12));
+  await queuePut(fourth, 0, nextSample);
+  const queueState = await json(room, { cookie: guest });
+  assert.equal(queueState.video.version, next.video.version);
+  assert.deepEqual(
+    queueState.queue.map((film) => film.id),
+    [third.id, fourth.id],
+  );
+  await waitFor(
+    reader,
+    (state) =>
+      state.queue?.length === 2 && state.queue.every((film) => film.uploaded === film.size),
+  );
+  await call(`${queueUrl}/move`, {
+    method: 'POST',
+    cookie: guest,
+    json: { id: fourth.id, direction: -1 },
+    status: 403,
+  });
+  const reordered = await json(`${queueUrl}/move`, {
+    method: 'POST',
+    cookie: host,
+    json: { id: fourth.id, direction: -1 },
+  });
+  assert.deepEqual(
+    reordered.queue.map((film) => film.id),
+    [fourth.id, third.id],
+  );
+  await call(`${queueUrl}/${fourth.id}`, { method: 'DELETE', cookie: guest, status: 403 });
+  const removed = await json(`${queueUrl}/${fourth.id}`, { method: 'DELETE', cookie: host });
+  assert.deepEqual(
+    removed.queue.map((film) => film.id),
+    [third.id],
+  );
+  await call(`${queueUrl}/select`, {
+    method: 'POST',
+    cookie: host,
+    json: { ...selection, version: firstVideoVersion },
+    status: 409,
+  });
+  const promoted = await json(`${queueUrl}/select`, {
+    method: 'POST',
+    cookie: host,
+    json: selection,
+  });
+  assert.equal(promoted.video.name, queuedMeta.name);
+  assert.equal(promoted.video.version, next.video.version + 1);
+  assert.equal(promoted.video.ready, true);
+  assert.equal(promoted.playback.playing, false);
+  assert.equal(promoted.playback.position, 0);
+  assert.equal(promoted.queue.length, 0);
+  assert.equal(promoted.chat.at(-1).content, 'Hello from guest');
+  await waitFor(
+    reader,
+    (state) => state.video.version === promoted.video.version && state.queue.length === 0,
+  );
+  await call(`${room}/video?v=${next.video.version}`, { cookie: guest, status: 409 });
+  assert.deepEqual(
+    Buffer.from(await (await call(`${room}/video`, { cookie: guest })).arrayBuffer()),
+    sample,
+  );
+  // Leave one uploaded queued file for the room cleanup path.
+  const cleanupFilm = await json(queueUrl, { method: 'POST', cookie: host, json: removedMeta });
+  await queuePut(cleanupFilm, 0, nextSample);
   await reader.cancel();
   reader = undefined;
   await json(room, { method: 'DELETE', cookie: host });
   await call(room, { cookie: guest, status: 404 });
   room = undefined;
   console.log(
-    `${mode}: private room, one-time invite, upload/resume, sequential films, byte ranges, SSE playback, typing, chat, reactions and cleanup OK.`,
+    `${mode}: private room, one-time invite, upload/resume, sequential films, persistent playlist, reorder/remove, byte ranges, SSE playback, typing, chat, reactions and cleanup OK.`,
   );
   if (process.argv.includes('--mkv')) {
     const mkv = Buffer.from(
@@ -279,24 +367,44 @@ try {
       });
       host = cookie(created);
       room = `/${(await created.json()).id}`;
-      await json(`${room}/video`, {
-        method: 'POST',
-        cookie: host,
-        json: {
-          name: 'sample.mkv',
-          type: 'video/x-matroska',
-          size: mkvSample.length,
-          fingerprint: createHash('sha256')
-            .update(Buffer.concat([mkvSample, mkvSample]))
-            .digest('hex'),
-        },
-      });
-      await json(`${room}/video?offset=0`, {
-        method: 'PUT',
-        cookie: host,
-        body: mkvSample,
-        headers: { 'Content-Type': 'application/octet-stream' },
-      });
+      const mkvMetadata = {
+        name: 'sample.mkv',
+        type: 'video/x-matroska',
+        size: mkvSample.length,
+        fingerprint: createHash('sha256')
+          .update(Buffer.concat([mkvSample, mkvSample]))
+          .digest('hex'),
+      };
+      if (valid) {
+        // A queued MKV is converted only after promotion to the active film.
+        const queued = await json(`${room}/queue`, {
+          method: 'POST',
+          cookie: host,
+          json: mkvMetadata,
+        });
+        await json(`${room}/queue/${queued.id}?offset=0`, {
+          method: 'PUT',
+          cookie: host,
+          body: mkvSample,
+          headers: { 'Content-Type': 'application/octet-stream' },
+        });
+        const before = await json(room, { cookie: host });
+        assert.equal(before.video, null);
+        assert.equal(before.queue[0].uploaded, mkvSample.length);
+        await json(`${room}/queue/select`, {
+          method: 'POST',
+          cookie: host,
+          json: { id: queued.id, version: 0 },
+        });
+      } else {
+        await json(`${room}/video`, { method: 'POST', cookie: host, json: mkvMetadata });
+        await json(`${room}/video?offset=0`, {
+          method: 'PUT',
+          cookie: host,
+          body: mkvSample,
+          headers: { 'Content-Type': 'application/octet-stream' },
+        });
+      }
       const deadline = Date.now() + 60_000;
       let state;
       do {

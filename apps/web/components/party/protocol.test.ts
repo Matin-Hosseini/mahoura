@@ -12,6 +12,8 @@ describe('Playback synchronization', () => {
     expect(targetPosition({ playing: true, position: 30, changedAt: 2000 }, 1000, 120)).toBe(30);
     expect(targetPosition({ playing: true, position: 119, changedAt: 1000 }, 5000, 120)).toBe(120);
     expect(clock(65.8)).toBe('1:05');
+    expect(clock(3725)).toBe('1:02:05');
+    expect(clock(Infinity)).toBe('0:00');
   });
 });
 

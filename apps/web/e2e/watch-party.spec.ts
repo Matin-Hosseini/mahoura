@@ -25,7 +25,7 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
     await guest.getByRole('button', { name: 'Join private room' }).click();
     await expect(guest.getByText('Live room')).toBeVisible();
     await host
-      .locator('input[type=file]')
+      .getByLabel('Choose current film')
       .setInputFiles({ name: 'sample.webm', mimeType: 'video/webm', buffer: clip });
     await expect(host.locator('video')).toBeVisible();
     await expect(guest.locator('video')).toBeVisible();
@@ -59,14 +59,22 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
     await expect(guest.getByText('Live room')).toBeVisible();
     await expect(guest.getByText('Watching together!')).toBeVisible();
     const firstSource = await host.locator('video').getAttribute('src');
+    await host.getByLabel('Add films to playlist').setInputFiles([
+      { name: 'second.webm', mimeType: 'video/webm', buffer: clip },
+      { name: 'third.webm', mimeType: 'video/webm', buffer: clip },
+    ]);
+    await expect(host.getByRole('button', { name: 'Load third.webm' })).toBeEnabled();
+    await expect(guest.getByText('third.webm')).toBeVisible();
+    await host.getByRole('button', { name: 'Move third.webm up' }).click();
+    await expect(guest.getByRole('listitem').first()).toContainText('third.webm');
+    await host.getByRole('button', { name: 'Move second.webm up' }).click();
+    await expect(guest.getByRole('listitem').first()).toContainText('second.webm');
+    await host.getByRole('button', { name: 'Remove third.webm' }).click();
+    await expect(guest.getByText('third.webm')).not.toBeVisible();
     await host.getByRole('button', { name: 'Play', exact: true }).click();
-    await expect(host.getByText('Choose next film')).toBeVisible({ timeout: 20_000 });
-    await host.locator('input[type=file]').setInputFiles({
-      name: 'second.webm',
-      mimeType: 'video/webm',
-      buffer: clip,
+    await expect(guest.getByRole('heading', { name: 'second.webm' })).toBeVisible({
+      timeout: 20_000,
     });
-    await expect(guest.getByRole('heading', { name: 'second.webm' })).toBeVisible();
     await expect(guest.locator('video')).not.toHaveAttribute('src', firstSource ?? '');
     await expect(host.locator('video')).toBeVisible();
     await expect(guest.getByText('Watching together!')).toBeVisible();

@@ -23,6 +23,7 @@ export type Snapshot = {
     processing: boolean;
     failed: boolean;
   } | null;
+  queue: { id: string; name: string; type: string; size: number; uploaded: number }[];
   playback: { playing: boolean; position: number; changedAt: number };
   chat: PartyEvent[];
   reactions: PartyEvent[];
@@ -71,7 +72,10 @@ export function targetPosition(state: Snapshot['playback'], serverNow: number, d
 export function clock(seconds: number) {
   const total = Math.floor(Number.isFinite(seconds) ? Math.max(0, seconds) : 0);
   const m = Math.floor(total / 60);
-  return `${m}:${String(total % 60).padStart(2, '0')}`;
+  const secondsPart = String(total % 60).padStart(2, '0');
+  return m >= 60
+    ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${secondsPart}`
+    : `${m}:${secondsPart}`;
 }
 
 // A small first/last sample prevents accidental resume with a different file of the same size.

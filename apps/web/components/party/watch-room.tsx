@@ -3,23 +3,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import {
-  LuArrowRight,
-  LuCheck,
-  LuCopy,
-  LuFilm,
-  LuLogOut,
-  LuMaximize,
-  LuPause,
-  LuPlay,
-  LuSend,
-  LuUpload,
-  LuVolume2,
-} from 'react-icons/lu';
+import { LuArrowRight, LuCheck, LuCopy, LuFilm, LuLogOut, LuSend, LuUpload } from 'react-icons/lu';
 import {
   api,
   chunkSize,
-  clock,
   emojis,
   roomPath,
   targetPosition,
@@ -28,6 +15,8 @@ import {
   type Snapshot,
 } from './protocol';
 import styles from './party.module.css';
+import { CinemaPlayer } from './cinema-player';
+import { Playlist } from './playlist';
 
 export function WatchRoom({ id }: { id: string }) {
   const router = useRouter();
@@ -43,15 +32,20 @@ export function WatchRoom({ id }: { id: string }) {
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState('');
   const [blocked, setBlocked] = useState(false);
-  const [position, setPosition] = useState(0);
-  const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
+  const [theater, setTheater] = useState(false);
+  const [autoNext, setAutoNext] = useState(true);
+  const [queueUploading, setQueueUploading] = useState('');
+  const [queueBusy, setQueueBusy] = useState(false);
+  const queueLock = useRef(false);
+  const messages = useRef<HTMLDivElement>(null);
+  const followChat = useRef(true);
   const [copied, setCopied] = useState(false);
   const [origin, setOrigin] = useState('');
   const video = useRef<HTMLVideoElement>(null);
   const current = useRef<Snapshot | null>(null);
   const received = useRef(0);
-  const chatEnd = useRef<HTMLDivElement>(null);
   const command = useRef(false);
   const completionPending = useRef(false);
   const uploadLock = useRef(false);
@@ -60,7 +54,6 @@ export function WatchRoom({ id }: { id: string }) {
   const typingTimer = useRef<number | null>(null);
   const typingQueue = useRef<Promise<void>>(Promise.resolve());
   const typingSequence = useRef(0);
-  const [seek, setSeek] = useState<number | null>(null);
 
   const accept = useCallback((value: Snapshot) => {
     if (
@@ -184,7 +177,14 @@ export function WatchRoom({ id }: { id: string }) {
   const synchronize = useCallback(() => {
     const element = video.current;
     const state = current.current;
-    if (!element || !state?.video?.ready || element.readyState < 1 || command.current) return;
+    if (
+      !element ||
+      !state?.video?.ready ||
+      element.readyState < 1 ||
+      command.current ||
+      !element.getAttribute('src')?.endsWith(`?v=${state.video.version}`)
+    )
+      return;
     const now = state.serverNow + performance.now() - received.current;
     const target = targetPosition(state.playback, now, element.duration);
     if (Math.abs(element.currentTime - target) > (state.playback.playing ? 0.8 : 0.15))
@@ -210,7 +210,8 @@ export function WatchRoom({ id }: { id: string }) {
   const otherTyping = snapshot?.typing?.[otherRole] ?? false;
   const otherName = snapshot?.role === 'host' ? snapshot.guestName : snapshot?.hostName;
   useEffect(() => {
-    chatEnd.current?.scrollIntoView({ block: 'nearest' });
+    const list = messages.current;
+    if (list && followChat.current) list.scrollTop = list.scrollHeight;
   }, [lastChat, otherTyping]);
 
   async function join(event: FormEvent<HTMLFormElement>) {
@@ -230,7 +231,7 @@ export function WatchRoom({ id }: { id: string }) {
   }
 
   async function upload(file: File) {
-    if (uploadLock.current) return;
+    if (uploadLock.current || queueLock.current) return;
     uploadLock.current = true;
     setUploading(true);
     setError('');
@@ -271,10 +272,115 @@ export function WatchRoom({ id }: { id: string }) {
     }
   }
 
+  async function enqueue(files: File[]) {
+    if (uploadLock.current || queueLock.current || !files.length) return;
+    queueLock.current = true;
+    setError('');
+    try {
+      for (const file of files) {
+        setQueueUploading(file.name);
+        const type = videoType(file.name);
+        if (!type || file.size < 1 || file.size > 5 * 1024 ** 3)
+          throw new Error('Choose MP4, WebM or MKV files up to 5 GiB each.');
+        const item = await api<{ id: string; uploaded: number }>(`${path}/queue`, 'POST', {
+          name: file.name,
+          size: file.size,
+          type,
+          fingerprint: await videoFingerprint(file),
+        });
+        let offset = item.uploaded;
+        accept(await api<Snapshot>(path));
+        while (offset < file.size) {
+          const chunk = file.slice(offset, offset + chunkSize);
+          const response = await fetch(`${path}/queue/${item.id}?offset=${offset}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: chunk,
+          });
+          if (!response.ok)
+            throw new Error('Upload interrupted. Add the same file again to resume.');
+          const result = (await response.json()) as { uploaded: number };
+          if (result.uploaded !== offset + chunk.size) throw new Error('Unexpected upload offset.');
+          offset = result.uploaded;
+        }
+        const state = await api<Snapshot>(path);
+        accept(state);
+        // Adding a batch to an empty room loads the first uploaded film; the
+        // remaining files continue uploading while that film is available.
+        const first = state.queue[0];
+        if (!state.video && first && first.uploaded === first.size) {
+          accept(
+            await api<Snapshot>(`${path}/queue/select`, 'POST', {
+              id: first.id,
+              version: 0,
+            }),
+          );
+        }
+      }
+    } catch (error) {
+      report(error);
+    } finally {
+      queueLock.current = false;
+      setQueueUploading('');
+    }
+  }
+
+  async function queueAction(
+    action: 'select' | 'move' | 'remove',
+    filmId: string,
+    direction?: number,
+  ) {
+    const state = current.current;
+    if (!state || state.role !== 'host' || command.current || queueBusy) return;
+    if (action === 'remove' && queueLock.current) return;
+    if (action === 'select' && uploadLock.current) return;
+    if (
+      action === 'select' &&
+      state.video?.ready &&
+      !state.video.completed &&
+      !window.confirm('Start this film now? The current film will be removed.')
+    )
+      return;
+    command.current = true;
+    setQueueBusy(true);
+    setError('');
+    try {
+      if (action === 'select') {
+        accept(
+          await api<Snapshot>(`${path}/queue/select`, 'POST', {
+            id: filmId,
+            version: state.video?.version ?? 0,
+          }),
+        );
+      } else if (action === 'move') {
+        accept(await api<Snapshot>(`${path}/queue/move`, 'POST', { id: filmId, direction }));
+      } else {
+        accept(await api<Snapshot>(`${path}/queue/${filmId}`, 'DELETE'));
+      }
+    } catch (error) {
+      report(error);
+    } finally {
+      command.current = false;
+      setQueueBusy(false);
+      if (completionPending.current) {
+        completionPending.current = false;
+        if (current.current?.video?.version === state.video?.version && video.current?.ended)
+          void control(false, undefined, true);
+      }
+      synchronize();
+    }
+  }
+
   async function control(playing: boolean, at?: number, completed = false) {
     const element = video.current;
     const state = current.current;
-    if (!element || state?.role !== 'host' || !state.video?.ready) return;
+    if (
+      !element ||
+      state?.role !== 'host' ||
+      !state.video?.ready ||
+      !element.getAttribute('src')?.endsWith(`?v=${state.video.version}`)
+    )
+      return;
     const version = state.video.version;
     if (command.current) {
       if (completed) completionPending.current = true;
@@ -293,23 +399,31 @@ export function WatchRoom({ id }: { id: string }) {
         .catch(() => setBlocked(true));
     else element.pause();
     try {
-      accept(
-        await api<Snapshot>(`${path}/playback`, 'POST', {
-          playing,
-          position: next,
-          completed,
-          version,
-        }),
-      );
+      const updated = await api<Snapshot>(`${path}/playback`, 'POST', {
+        playing,
+        position: next,
+        completed,
+        version,
+      });
+      accept(updated);
+      const first = updated.queue?.[0];
+      if (completed && autoNext && first && first.uploaded === first.size) {
+        accept(await api<Snapshot>(`${path}/queue/select`, 'POST', { id: first.id, version }));
+      }
     } catch (error) {
       report(error);
     } finally {
       command.current = false;
       setBusy(false);
-      setSeek(null);
       const shouldComplete = completionPending.current;
       completionPending.current = false;
-      if (shouldComplete && !completed) void control(false, undefined, true);
+      if (
+        shouldComplete &&
+        !completed &&
+        current.current?.video?.version === version &&
+        video.current?.ended
+      )
+        void control(false, undefined, true);
       else synchronize();
     }
   }
@@ -346,12 +460,12 @@ export function WatchRoom({ id }: { id: string }) {
       await navigator.clipboard.writeText(url);
       setCopied(true);
     } catch {
-      setError('Copy the invitation from the field below.');
+      setError('Copy the invitation from the invitation field.');
     }
   }
 
   async function closeRoom() {
-    if (!window.confirm('End this room and delete its uploaded video and chat?')) return;
+    if (!window.confirm('End this room and delete all uploaded films and chat?')) return;
     try {
       await api(path, 'DELETE');
       router.replace('/');
@@ -410,6 +524,20 @@ export function WatchRoom({ id }: { id: string }) {
   const processing = !!snapshot.video?.processing;
   const failed = !!snapshot.video?.failed;
   const inviteUrl = snapshot.invite ? `${origin}/room/${id}#invite=${snapshot.invite}` : '';
+  const queue = snapshot.queue ?? [];
+  const nextFilm = queue[0];
+  const canSelect =
+    !uploading && !busy && !queueBusy && connected && (!snapshot.video || ready || failed);
+  const canNext = canSelect && !!nextFilm && nextFilm.uploaded === nextFilm.size;
+  const reactionOverlay = (
+    <div className={styles.floating} aria-live="off">
+      {snapshot.reactions.map((reaction) => (
+        <span key={reaction.id} className={styles.floatEmoji}>
+          {reaction.content}
+        </span>
+      ))}
+    </div>
+  );
   return (
     <main className={styles.room}>
       <header className={styles.topbar}>
@@ -438,44 +566,80 @@ export function WatchRoom({ id }: { id: string }) {
             {snapshot.hostName} & {snapshot.guestName ?? 'your favorite person'}
           </h1>
         </div>
-        <span className={styles.role}>
-          {host ? 'Host · You control playback' : 'Guest · Following host'}
-        </span>
+        <div className={styles.roomActions}>
+          <span className={styles.role}>
+            {host ? 'Host · You control playback' : 'Guest · Following host'}
+          </span>
+          {host && snapshot.invite && (
+            <div className={styles.inviteCompact}>
+              <input
+                aria-label="Invitation link"
+                value={inviteUrl}
+                readOnly
+                onFocus={(event) => event.target.select()}
+              />
+              <button
+                type="button"
+                className={styles.secondary}
+                title="Copy private invitation"
+                onClick={() => {
+                  void copyInvite();
+                }}
+              >
+                {copied ? <LuCheck aria-hidden="true" /> : <LuCopy aria-hidden="true" />}
+                {copied ? 'Copied' : 'Copy invite'}
+              </button>
+            </div>
+          )}
+        </div>
       </section>
       {error && (
         <p role="alert" className={styles.error}>
           {error}
         </p>
       )}
-      <div className={styles.roomGrid}>
+      <div className={`${styles.roomGrid} ${theater ? styles.theater : ''}`}>
         <section className={styles.cinema}>
-          <div className={styles.screen}>
-            {ready ? (
-              <video
-                key={snapshot.video?.version}
-                ref={video}
-                src={`${path}/video?v=${snapshot.video?.version ?? 0}`}
-                playsInline
-                preload="metadata"
-                onLoadedMetadata={() => {
-                  const element = video.current;
-                  if (!element) return;
-                  element.volume = volume;
-                  setDuration(element.duration);
-                  setPosition(element.currentTime);
-                  setSeek(null);
-                  setBlocked(false);
-                  synchronize();
-                }}
-                onTimeUpdate={() => setPosition(video.current?.currentTime ?? 0)}
-                onEnded={() => {
-                  if (host) void control(false, undefined, true);
-                }}
-                onError={() =>
-                  setError('Video cannot be played. Use browser-compatible H.264/AAC MP4 or WebM.')
+          {ready ? (
+            <CinemaPlayer
+              key={snapshot.video?.version}
+              video={video}
+              src={`${path}/video?v=${snapshot.video?.version ?? 0}`}
+              title={snapshot.video?.name ?? 'Film'}
+              host={host}
+              playing={snapshot.playback.playing}
+              disabled={busy || queueBusy || !connected}
+              blocked={blocked}
+              volume={volume}
+              muted={muted}
+              theater={theater}
+              canNext={canNext}
+              onControl={(playing, at, completed) => {
+                void control(playing, at, completed);
+              }}
+              onUnlock={unlock}
+              onSync={() => {
+                setBlocked(false);
+                synchronize();
+              }}
+              onVolume={(value, silence) => {
+                setVolume(value);
+                setMuted(silence);
+                if (video.current) {
+                  video.current.volume = value;
+                  video.current.muted = silence;
                 }
-              />
-            ) : (
+              }}
+              onTheater={() => setTheater((value) => !value)}
+              onNext={() => {
+                if (nextFilm) void queueAction('select', nextFilm.id);
+              }}
+              onError={setError}
+            >
+              {reactionOverlay}
+            </CinemaPlayer>
+          ) : (
+            <div className={styles.screen}>
               <div className={styles.empty}>
                 <LuFilm className={styles.screenIcon} aria-hidden="true" />
                 <h2>
@@ -507,8 +671,9 @@ export function WatchRoom({ id }: { id: string }) {
                         ? 'Resume same file'
                         : 'Choose a video'}
                     <input
-                      disabled={uploading || busy || !connected}
+                      disabled={uploading || !!queueUploading || busy || queueBusy || !connected}
                       type="file"
+                      aria-label="Choose current film"
                       accept=".mp4,.webm,.mkv,video/mp4,video/webm,video/x-matroska"
                       className={styles.fileInput}
                       onChange={(event) => {
@@ -541,102 +706,7 @@ export function WatchRoom({ id }: { id: string }) {
                   </div>
                 )}
               </div>
-            )}
-            {blocked && ready && (
-              <button className={styles.unlock} onClick={unlock}>
-                <LuVolume2 aria-hidden="true" /> Enable playback / sound
-              </button>
-            )}
-            <div className={styles.floating} aria-live="off">
-              {snapshot.reactions.map((reaction) => (
-                <span key={reaction.id} className={styles.floatEmoji}>
-                  {reaction.content}
-                </span>
-              ))}
-            </div>
-          </div>
-          {ready && (
-            <div className={styles.controls}>
-              {host ? (
-                <button
-                  className={styles.primary}
-                  disabled={busy || !connected}
-                  onClick={() => {
-                    void control(!snapshot.playback.playing, video.current?.ended ? 0 : undefined);
-                  }}
-                >
-                  {snapshot.playback.playing ? (
-                    <>
-                      <LuPause aria-hidden="true" /> Pause
-                    </>
-                  ) : (
-                    <>
-                      <LuPlay aria-hidden="true" /> Play
-                    </>
-                  )}
-                </button>
-              ) : (
-                <button className={styles.secondary} onClick={unlock}>
-                  <LuPlay aria-hidden="true" /> Enable playback
-                </button>
-              )}
-              <span className={styles.time}>
-                {clock(position)} / {clock(duration)}
-              </span>
-              {host ? (
-                <>
-                  <input
-                    aria-label="Seek position"
-                    type="range"
-                    min={0}
-                    max={Number.isFinite(duration) ? duration : 0}
-                    step={0.1}
-                    value={seek ?? position}
-                    onChange={(event) => setSeek(Number(event.target.value))}
-                  />
-                  <button
-                    className={styles.secondary}
-                    disabled={seek === null || busy || !connected}
-                    onClick={() => {
-                      if (seek !== null) void control(snapshot.playback.playing, seek);
-                    }}
-                  >
-                    Seek
-                  </button>
-                </>
-              ) : (
-                <progress aria-label="Playback progress" value={position} max={duration || 1} />
-              )}
-              <label className={styles.volume}>
-                <LuVolume2 aria-hidden="true" />
-                <input
-                  aria-label="Volume"
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={volume}
-                  onChange={(event) => {
-                    const value = Number(event.target.value);
-                    setVolume(value);
-                    if (video.current) video.current.volume = value;
-                  }}
-                />
-              </label>
-              <button
-                className={styles.secondary}
-                aria-label="Fullscreen"
-                onClick={() => {
-                  const element = video.current;
-                  if (element?.requestFullscreen)
-                    void element
-                      .requestFullscreen()
-                      .catch(() => setError('Fullscreen is unavailable.'));
-                  else setError('Fullscreen is unavailable.');
-                }}
-              >
-                <LuMaximize aria-hidden="true" />
-              </button>
+              {reactionOverlay}
             </div>
           )}
           <div className={styles.filmInfo}>
@@ -651,11 +721,12 @@ export function WatchRoom({ id }: { id: string }) {
             </div>
             {snapshot.video?.completed ? (
               host ? (
-                <label className={styles.primary}>
+                <label className={styles.secondary}>
                   <LuUpload aria-hidden="true" /> Choose next film
                   <input
-                    disabled={uploading || busy || !connected}
+                    disabled={uploading || !!queueUploading || busy || queueBusy || !connected}
                     type="file"
+                    aria-label="Choose current film"
                     accept=".mp4,.webm,.mkv,video/mp4,video/webm,video/x-matroska"
                     className={styles.fileInput}
                     onChange={(event) => {
@@ -672,29 +743,23 @@ export function WatchRoom({ id }: { id: string }) {
               <span>{snapshot.playback.playing ? 'Playing' : 'Paused'}</span>
             )}
           </div>
-          {host && snapshot.invite && (
-            <div className={styles.invitation}>
-              <div>
-                <strong>Invite your person</strong>
-                <small>Keep this link private — it can be redeemed by one guest.</small>
-              </div>
-              <input
-                aria-label="Invitation link"
-                value={inviteUrl}
-                readOnly
-                onFocus={(event) => event.target.select()}
-              />
-              <button
-                className={styles.primary}
-                onClick={() => {
-                  void copyInvite();
-                }}
-              >
-                {copied ? <LuCheck aria-hidden="true" /> : <LuCopy aria-hidden="true" />}
-                {copied ? 'Copied!' : 'Copy link'}
-              </button>
-            </div>
-          )}
+          <Playlist
+            queue={queue}
+            host={host}
+            connected={connected}
+            busy={busy || queueBusy}
+            uploading={uploading}
+            queueUploading={queueUploading}
+            canSelect={canSelect}
+            autoNext={autoNext}
+            onAutoNext={setAutoNext}
+            onAdd={(files) => {
+              void enqueue(files);
+            }}
+            onAction={(action, id, direction) => {
+              void queueAction(action, id, direction);
+            }}
+          />
         </section>
         <aside className={styles.chat}>
           <header>
@@ -706,7 +771,16 @@ export function WatchRoom({ id }: { id: string }) {
                 : 'Waiting for your guest'}
             </small>
           </header>
-          <div className={styles.messages} role="log" aria-live="polite">
+          <div
+            ref={messages}
+            className={styles.messages}
+            role="log"
+            aria-live="polite"
+            onScroll={(event) => {
+              const list = event.currentTarget;
+              followChat.current = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+            }}
+          >
             {snapshot.chat.length ? (
               snapshot.chat.map((event) => (
                 <article
@@ -730,46 +804,47 @@ export function WatchRoom({ id }: { id: string }) {
                 </span>
               </div>
             )}
-            <div ref={chatEnd} />
           </div>
-          <div className={styles.reactions}>
-            {emojis.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                aria-label={`Send ${emoji} reaction`}
-                disabled={!connected}
-                onClick={() => {
-                  void send('reaction', emoji);
-                }}
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-          <form
-            className={styles.composer}
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (message.trim()) void send('chat', message);
-            }}
-          >
-            <input
-              aria-label="Chat message"
-              placeholder="Write a message…"
-              maxLength={500}
-              value={message}
-              onChange={(event) => {
-                const value = event.target.value;
-                setMessage(value);
-                updateTyping(value);
+          <div className={styles.chatBottom}>
+            <div className={styles.reactions}>
+              {emojis.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  aria-label={`Send ${emoji} reaction`}
+                  disabled={!connected}
+                  onClick={() => {
+                    void send('reaction', emoji);
+                  }}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+            <form
+              className={styles.composer}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (message.trim()) void send('chat', message);
               }}
-              onBlur={stopTyping}
-            />
-            <button className={styles.primary} disabled={!connected || !message.trim()}>
-              <LuSend aria-hidden="true" /> Send
-            </button>
-          </form>
+            >
+              <input
+                aria-label="Chat message"
+                placeholder="Write a message…"
+                maxLength={500}
+                value={message}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setMessage(value);
+                  updateTyping(value);
+                }}
+                onBlur={stopTyping}
+              />
+              <button className={styles.primary} disabled={!connected || !message.trim()}>
+                <LuSend aria-hidden="true" /> Send
+              </button>
+            </form>
+          </div>
         </aside>
       </div>
       <footer className={styles.footer}>
