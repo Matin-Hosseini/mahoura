@@ -3,7 +3,7 @@ export const runtime = 'nodejs';
 
 const roomId = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const allowed = new RegExp(
-  `^rooms(?:/${roomId}(?:/(?:join|events|video|playback|chat|reaction|typing))?)?$`,
+  `^rooms(?:/${roomId}(?:/(?:join|events|video|playback|chat|reaction|typing|queue(?:/(?:select|move|${roomId}))?))?)?$`,
 );
 const maxChunk = 4 * 1024 * 1024;
 type Context = { params: Promise<{ path: string[] }> };
@@ -19,7 +19,7 @@ async function proxy(request: Request, context: Context) {
   if (!base) return new Response('API unavailable', { status: 503 });
   const url = new URL(`/api/party/${path}`, base);
   const incoming = new URL(request.url);
-  if (path.endsWith('/video')) url.search = incoming.search;
+  if (path.endsWith('/video') || path.includes('/queue/')) url.search = incoming.search;
   const headers = new Headers();
   for (const key of ['cookie', 'content-type', 'range', 'if-range']) {
     const value = request.headers.get(key);

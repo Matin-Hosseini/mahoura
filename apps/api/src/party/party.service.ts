@@ -43,6 +43,7 @@ type Room = {
   guest_session_hash: string | null;
   expires_at: Date;
   revision: number;
+  active_media_id: string | null;
   video_name: string | null;
   video_type: string | null;
   video_fingerprint: string | null;
@@ -54,6 +55,15 @@ type Room = {
   playing: boolean;
   position: number;
   changed_at: Date;
+};
+type QueueFilm = {
+  id: string;
+  ordinal: string;
+  name: string;
+  type: string;
+  fingerprint: string;
+  size: string;
+  uploaded: string;
 };
 const MKV = 'video/x-matroska';
 const videoReady = (room: Room) =>
@@ -159,9 +169,15 @@ export class PartyService implements OnModuleDestroy {
     return resolve(this.directory, `${id}${version ? `.${version}` : ''}.mp4`);
   }
 
-  private async removeMedia(id: string, version: number) {
+  private activePath(room: Room) {
+    return room.active_media_id
+      ? this.mediaPath(room.active_media_id, 0)
+      : this.mediaPath(room.id, room.video_version);
+  }
+
+  private async removeMedia(id: string, version: number, mediaId: string | null = null) {
     await Promise.all([
-      rm(this.mediaPath(id, version), { force: true }),
+      rm(mediaId ? this.mediaPath(mediaId, 0) : this.mediaPath(id, version), { force: true }),
       rm(this.convertedPath(id, version), { force: true }),
     ]);
   }
@@ -192,7 +208,7 @@ export class PartyService implements OnModuleDestroy {
         return;
       version = room.video_version;
       output = this.convertedPath(id, version);
-      job = startMkvConversion(this.mediaPath(id, version), output);
+      job = startMkvConversion(this.activePath(room), output);
       // Attach rejection handling immediately, including while COMMIT is in flight.
       void job.result.catch(() => false);
     })
@@ -296,6 +312,10 @@ export class PartyService implements OnModuleDestroy {
         "SELECT id, role, content, created_at FROM party_events WHERE room_id=$1 AND kind='reaction' AND created_at > clock_timestamp() - interval '5 seconds' ORDER BY id DESC LIMIT 20",
         [id],
       );
+      const queue = await client.query<QueueFilm>(
+        'SELECT * FROM party_queue WHERE room_id=$1 ORDER BY ordinal',
+        [id],
+      );
       const now = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
       return {
         id,
@@ -322,6 +342,13 @@ export class PartyService implements OnModuleDestroy {
               failed: room.video_conversion === 'failed',
             }
           : null,
+        queue: queue.rows.map((film) => ({
+          id: film.id,
+          name: film.name,
+          type: film.type,
+          size: Number(film.size),
+          uploaded: Number(film.uploaded),
+        })),
         playback: {
           playing: room.playing,
           position: room.position,
@@ -338,6 +365,193 @@ export class PartyService implements OnModuleDestroy {
     return state;
   }
 
+  private async checkCapacity(client: PoolClient, size: number, type: string, replacing?: string) {
+    const sum = await client.query<{ total: string }>(
+      `SELECT (SELECT coalesce(sum(video_size + CASE WHEN video_type=$1 THEN $2::bigint ELSE 0 END),0)
+        FROM party_rooms WHERE ($3::uuid IS NULL OR id <> $3)) +
+        (SELECT coalesce(sum(size + CASE WHEN type=$1 THEN $2::bigint ELSE 0 END),0)
+        FROM party_queue) AS total`,
+      [MKV, MAX_VIDEO_BYTES, replacing ?? null],
+    );
+    if (Number(sum.rows[0]?.total) + size + (type === MKV ? MAX_VIDEO_BYTES : 0) > 15 * 1024 ** 3)
+      throw new HttpException('Media storage capacity reached.', 507);
+  }
+
+  private async writeChunk(path: string, type: string | null, current: number, bytes: Buffer) {
+    if (current === 0) {
+      const valid =
+        type === 'video/mp4'
+          ? bytes.subarray(4, 8).toString('ascii') === 'ftyp'
+          : bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+      if (!valid)
+        throw new BadRequestException('The video container does not match the selected format.');
+    }
+    const file = await open(path, current === 0 ? 'w+' : 'r+', 0o600);
+    try {
+      const info = await file.stat();
+      if (info.size < current) throw new ServiceUnavailableException('Stored video is incomplete.');
+      await file.truncate(current);
+      let written = 0;
+      while (written < bytes.length) {
+        const result = await file.write(bytes, written, bytes.length - written, current + written);
+        if (!result.bytesWritten) throw new Error('Media write failed.');
+        written += result.bytesWritten;
+      }
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+  }
+
+  async enqueue(id: string, secret: unknown, body: Record<string, unknown>) {
+    const name = text(body.name, 200);
+    const size = integer(body.size, 1, MAX_VIDEO_BYTES);
+    const type = body.type;
+    const fingerprint = body.fingerprint;
+    if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint))
+      throw new BadRequestException('Invalid video fingerprint.');
+    if (type !== 'video/mp4' && type !== 'video/webm' && type !== MKV)
+      throw new BadRequestException('Use an MP4, WebM or MKV video.');
+    await this.ready();
+    const film = await this.transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(820032)');
+      const room = await this.room(client, id, true);
+      this.host(room, secret);
+      const queue = await client.query<QueueFilm>(
+        'SELECT * FROM party_queue WHERE room_id=$1 ORDER BY ordinal',
+        [id],
+      );
+      const existing = queue.rows.find(
+        (item) =>
+          item.name === name &&
+          item.type === type &&
+          item.fingerprint === fingerprint &&
+          Number(item.size) === size,
+      );
+      if (existing) return existing;
+      if (queue.rows.length >= 20) throw new ConflictException('The playlist is full.');
+      await this.checkCapacity(client, size, type);
+      const { rows } = await client.query<QueueFilm>(
+        'INSERT INTO party_queue(id,room_id,name,type,fingerprint,size) VALUES($1,$2,$3,$4,$5,$6) RETURNING *',
+        [randomUUID(), id, name, type, fingerprint, size],
+      );
+      await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+      return rows[0];
+    });
+    this.notify(id);
+    return { id: film.id, uploaded: Number(film.uploaded) };
+  }
+
+  async uploadQueued(id: string, secret: unknown, filmId: string, offset: number, bytes: Buffer) {
+    if (!validId(filmId)) throw new NotFoundException('Film not found.');
+    integer(offset, 0, MAX_VIDEO_BYTES);
+    if (!bytes.length || bytes.length > CHUNK_BYTES)
+      throw new BadRequestException('Invalid chunk length.');
+    await this.ready();
+    const uploaded = await this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      this.host(room, secret);
+      const { rows } = await client.query<QueueFilm>(
+        'SELECT * FROM party_queue WHERE room_id=$1 AND id=$2',
+        [id, filmId],
+      );
+      const film = rows[0];
+      if (!film) throw new NotFoundException('Film not found.');
+      const current = Number(film.uploaded);
+      if (offset !== current || current + bytes.length > Number(film.size))
+        throw new ConflictException('Upload offset changed. Select the same file to resume.');
+      await this.writeChunk(this.mediaPath(filmId, 0), film.type, current, bytes);
+      const next = current + bytes.length;
+      await client.query('UPDATE party_queue SET uploaded=$2 WHERE id=$1', [filmId, next]);
+      await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+      return next;
+    });
+    this.notify(id);
+    return { uploaded };
+  }
+
+  async removeQueued(id: string, secret: unknown, filmId: string) {
+    if (!validId(filmId)) throw new NotFoundException('Film not found.');
+    await this.ready();
+    await this.transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(820032)');
+      this.host(await this.room(client, id, true), secret);
+      const result = await client.query('DELETE FROM party_queue WHERE room_id=$1 AND id=$2', [
+        id,
+        filmId,
+      ]);
+      if (!result.rowCount) throw new NotFoundException('Film not found.');
+      await rm(this.mediaPath(filmId, 0), { force: true });
+      await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+    });
+    this.notify(id);
+    return this.snapshot(id, secret);
+  }
+
+  async moveQueued(id: string, secret: unknown, body: Record<string, unknown>) {
+    const filmId = body.id;
+    if (typeof filmId !== 'string' || !validId(filmId))
+      throw new NotFoundException('Film not found.');
+    const direction = body.direction;
+    if (direction !== -1 && direction !== 1)
+      throw new BadRequestException('Invalid playlist direction.');
+    await this.ready();
+    await this.transaction(async (client) => {
+      this.host(await this.room(client, id, true), secret);
+      const { rows } = await client.query<QueueFilm>(
+        'SELECT * FROM party_queue WHERE room_id=$1 ORDER BY ordinal',
+        [id],
+      );
+      const index = rows.findIndex((film) => film.id === filmId);
+      if (index < 0) throw new NotFoundException('Film not found.');
+      const neighbor = rows[index + direction];
+      if (!neighbor) return;
+      await client.query(
+        'UPDATE party_queue SET ordinal=CASE WHEN id=$2 THEN $3::bigint ELSE $4::bigint END WHERE room_id=$1 AND id IN ($2,$5)',
+        [id, filmId, neighbor.ordinal, rows[index].ordinal, neighbor.id],
+      );
+      await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+    });
+    this.notify(id);
+    return this.snapshot(id, secret);
+  }
+
+  async selectQueued(id: string, secret: unknown, body: Record<string, unknown>) {
+    const filmId = body.id;
+    if (typeof filmId !== 'string' || !validId(filmId))
+      throw new NotFoundException('Film not found.');
+    const version = integer(body.version, 0, 2_147_483_647);
+    await this.ready();
+    const previous = await this.transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(820032)');
+      const room = await this.room(client, id, true);
+      this.host(room, secret);
+      this.checkVersion(room, version);
+      if (room.video_name && !videoReady(room) && room.video_conversion !== 'failed')
+        throw new ConflictException('Wait for the current film to finish uploading or preparing.');
+      const { rows } = await client.query<QueueFilm>(
+        'SELECT * FROM party_queue WHERE room_id=$1 AND id=$2',
+        [id, filmId],
+      );
+      const film = rows[0];
+      if (!film) throw new NotFoundException('Film not found.');
+      if (film.size !== film.uploaded) throw new ConflictException('This film is still uploading.');
+      await client.query(
+        `UPDATE party_rooms SET active_media_id=$2, video_name=$3, video_type=$4,
+          video_fingerprint=$5, video_size=$6, uploaded=$6, video_conversion=NULL,
+          video_completed=false, video_version=video_version+1, playing=false, position=0,
+          changed_at=clock_timestamp(), revision=revision+1 WHERE id=$1`,
+        [id, film.id, film.name, film.type, film.fingerprint, film.size],
+      );
+      await client.query('DELETE FROM party_queue WHERE id=$1', [film.id]);
+      return room;
+    });
+    if (previous.video_name)
+      await this.removeMedia(id, previous.video_version, previous.active_media_id);
+    this.notify(id);
+    return this.snapshot(id, secret);
+  }
+
   async reserve(id: string, secret: unknown, body: Record<string, unknown>) {
     const name = text(body.name, 200);
     const size = integer(body.size, 1, MAX_VIDEO_BYTES);
@@ -348,7 +562,7 @@ export class PartyService implements OnModuleDestroy {
     if (type !== 'video/mp4' && type !== 'video/webm' && type !== MKV)
       throw new BadRequestException('Use an MP4, WebM or MKV video.');
     await this.ready();
-    const previousVersion = await this.transaction(async (client) => {
+    const previous = await this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(820032)');
       const room = await this.room(client, id, true);
       this.host(room, secret);
@@ -364,24 +578,19 @@ export class PartyService implements OnModuleDestroy {
         if (!room.video_completed && room.video_conversion !== 'failed')
           throw new ConflictException('Finish the current film before choosing the next one.');
       }
-      const sum = await client.query<{ total: string }>(
-        'SELECT coalesce(sum(video_size + CASE WHEN video_type=$1 THEN $2::bigint ELSE 0 END),0) AS total FROM party_rooms WHERE id <> $3',
-        [MKV, MAX_VIDEO_BYTES, id],
-      );
-      if (Number(sum.rows[0]?.total) + size + (type === MKV ? MAX_VIDEO_BYTES : 0) > 15 * 1024 ** 3)
-        throw new HttpException('Media storage capacity reached.', 507);
+      await this.checkCapacity(client, size, type, id);
       await client.query(
         `UPDATE party_rooms
          SET video_name=$2, video_size=$3, video_type=$4, video_fingerprint=$5,
-             uploaded=0, video_conversion=NULL, video_completed=false,
+             uploaded=0, video_conversion=NULL, video_completed=false, active_media_id=NULL,
              video_version=video_version+1, playing=false, position=0,
              changed_at=clock_timestamp(), revision=revision+1
          WHERE id=$1`,
         [id, name, size, type, fingerprint],
       );
-      return room.video_name ? room.video_version : undefined;
+      return room.video_name ? room : undefined;
     });
-    if (previousVersion !== undefined) await this.removeMedia(id, previousVersion);
+    if (previous) await this.removeMedia(id, previous.video_version, previous.active_media_id);
     this.notify(id);
     return this.snapshot(id, secret);
   }
@@ -402,39 +611,7 @@ export class PartyService implements OnModuleDestroy {
         current + bytes.length > Number(room.video_size)
       )
         throw new ConflictException('Upload offset changed. Refresh and retry the same file.');
-      if (current === 0) {
-        const valid =
-          room.video_type === 'video/mp4'
-            ? bytes.subarray(4, 8).toString('ascii') === 'ftyp'
-            : bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
-        if (!valid)
-          throw new BadRequestException('The video container does not match the selected format.');
-      }
-      const file = await open(
-        this.mediaPath(id, room.video_version),
-        current === 0 ? 'w+' : 'r+',
-        0o600,
-      );
-      try {
-        const info = await file.stat();
-        if (info.size < current)
-          throw new ServiceUnavailableException('Stored video is incomplete.');
-        await file.truncate(current);
-        let written = 0;
-        while (written < bytes.length) {
-          const result = await file.write(
-            bytes,
-            written,
-            bytes.length - written,
-            current + written,
-          );
-          if (!result.bytesWritten) throw new Error('Media write failed.');
-          written += result.bytesWritten;
-        }
-        await file.sync();
-      } finally {
-        await file.close();
-      }
+      await this.writeChunk(this.activePath(room), room.video_type, current, bytes);
       const next = current + bytes.length;
       await client.query('UPDATE party_rooms SET uploaded=$2, revision=revision+1 WHERE id=$1', [
         id,
@@ -459,7 +636,7 @@ export class PartyService implements OnModuleDestroy {
       if (!room.video_type || !videoReady(room)) throw new NotFoundException('Video is not ready.');
       return room.video_type === MKV
         ? { path: this.convertedPath(id, room.video_version), type: 'video/mp4' }
-        : { path: this.mediaPath(id, room.video_version), type: room.video_type };
+        : { path: this.activePath(room), type: room.video_type };
     });
   }
 
@@ -477,7 +654,7 @@ export class PartyService implements OnModuleDestroy {
       await client.query(
         `UPDATE party_rooms
          SET position=$2, playing=$3,
-             video_completed=CASE WHEN $4 THEN true WHEN $3 THEN false ELSE video_completed END,
+             video_completed=$4,
              changed_at=clock_timestamp(), revision=revision+1
          WHERE id=$1`,
         [id, state.position, state.playing, completed],
@@ -530,15 +707,20 @@ export class PartyService implements OnModuleDestroy {
   private async cleanup() {
     await this.ready();
     await this.transaction(async (client) => {
-      const { rows } = await client.query<{ id: string; video_version: number }>(
-        'SELECT id, video_version FROM party_rooms WHERE expires_at <= clock_timestamp() FOR UPDATE SKIP LOCKED',
+      const { rows } = await client.query<Pick<Room, 'id' | 'video_version' | 'active_media_id'>>(
+        'SELECT id, video_version, active_media_id FROM party_rooms WHERE expires_at <= clock_timestamp() FOR UPDATE SKIP LOCKED',
       );
-      for (const { id, video_version } of rows) {
+      for (const { id, video_version, active_media_id } of rows) {
         this.typing.delete(id);
         // Wait for the process to close, not its database update (which also
         // takes the room lock), before deleting media.
         if (this.conversion?.id === id) await this.conversion.stop();
-        await this.removeMedia(id, video_version);
+        const queue = await client.query<{ id: string }>(
+          'SELECT id FROM party_queue WHERE room_id=$1',
+          [id],
+        );
+        for (const film of queue.rows) await rm(this.mediaPath(film.id, 0), { force: true });
+        await this.removeMedia(id, video_version, active_media_id);
         await client.query('DELETE FROM party_rooms WHERE id=$1', [id]);
         this.notify(id);
       }
