@@ -249,6 +249,13 @@ export class PartyController {
     return this.party.control(id, credential(req, id), body ?? {});
   }
 
+  @Post(':id/call')
+  @Header('Cache-Control', 'no-store')
+  @HttpCode(200)
+  call(@Param('id') id: string, @Req() req: Request, @Body() body: Record<string, unknown>) {
+    return this.party.call(id, credential(req, id), body ?? {});
+  }
+
   @Post(':id/typing')
   @Header('Cache-Control', 'no-store')
   @HttpCode(200)

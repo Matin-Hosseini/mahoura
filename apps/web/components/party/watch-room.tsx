@@ -17,6 +17,7 @@ import {
 import styles from './party.module.css';
 import { CinemaPlayer } from './cinema-player';
 import { Playlist } from './playlist';
+import { CallPanel } from './call-panel';
 
 export function WatchRoom({ id }: { id: string }) {
   const router = useRouter();
@@ -743,6 +744,15 @@ export function WatchRoom({ id }: { id: string }) {
               <span>{snapshot.playback.playing ? 'Playing' : 'Paused'}</span>
             )}
           </div>
+          <CallPanel
+            key={`${id}:${snapshot.role}`}
+            path={path}
+            host={host}
+            name={host ? snapshot.hostName : (snapshot.guestName ?? 'Guest')}
+            partner={host ? (snapshot.guestName ?? 'Your partner') : snapshot.hostName}
+            partnerJoined={!!snapshot.call?.[host ? 'guest' : 'host']}
+            connected={connected}
+          />
           <Playlist
             queue={queue}
             host={host}

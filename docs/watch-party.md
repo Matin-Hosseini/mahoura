@@ -43,3 +43,43 @@ pnpm party:smoke dev --mkv
 The party smoke test creates a temporary host and guest through Next.js without a password, checks private authorization and one-use invitations, chunk offset/resume and byte ranges, observes typing/play/pause/chat/reaction over SSE, marks the first film complete, uploads a second film into the same room and verifies its new version, then exercises queued upload/resume, guest authorization, order changes, removal, promotion and byte-range playback before removing the room. The original MP4 transport test uses synthetic binary bytes. The optional `--mkv` test uploads a real tiny synthetic VP9/Opus MKV, checks queued MKV promotion, conversion to MP4 and byte ranges, and verifies that a corrupt MKV fails instead of becoming playable. CI runs it for both environments; production runtime remains to be verified locally.
 
 Manual browser acceptance (two separate profiles/devices, real short MP4): play, pause, seek, 10-second jumps, mute, theater and fullscreen; check both viewers; upload and reorder two upcoming films, reload the guest, and verify automatic loading preserves the chat; send chat and reactions both ways; refresh the guest and verify its session and position; try the already-redeemed invite in a third profile; restart the API and verify the movie still plays and chat remains; end the room and verify protected media is no longer available. A browser interaction may be required once to enable playback. Fullscreen availability and programmatic volume depend on the browser/device; theater mode is a fallback. Playback speed stays at 1× to preserve shared synchronization. Test remote access separately. An opt-in browser test with a tiny synthetic WebM is also included. Once Playwright Chromium is installed, run `pnpm --filter web exec playwright test` from the repository root with Development running. The CI browser job remains deferred until browser installation is reliable. If Next.js rejects development assets behind your private proxy, add only that proxy hostname to `allowedDevOrigins` in `apps/web/next.config.js` and restart the web container; do not allow arbitrary origins.
+
+## Private voice and video calls
+
+Either participant can select **Start call** / **Join call** in the cinema room. Both join
+with microphone and camera off. Enable each device separately; turning it off releases the
+capture track. Local camera preview is mirrored and muted. Use **Mute partner** to silence
+only call audio, and **Hide call video** to keep talking while prioritizing the film. Movie
+volume and synchronized playback remain independent. Native movie fullscreen displays only
+the film; call audio continues, and theater mode keeps the call panel available in the room.
+
+Calls are browser-to-browser WebRTC (encrypted DTLS-SRTP); the authenticated room API relays
+SDP and ICE signaling in memory only. There is no recording or media storage for calls.
+Both browsers need HTTPS or localhost, permission for the chosen devices, and a working ICE
+route. Use headphones to avoid film audio leaking into the microphone. Browser autoplay
+policy may require clicking **Enable call audio**. One active call tab per participant is
+allowed; a stale session expires after 45 seconds. Leaving, room expiry, and connection
+failure release local devices. If a partner leaves, existing capture tracks are stopped and
+must be explicitly enabled again.
+
+By default, ICE uses `stun:stun.l.google.com:19302` to discover network addresses. STUN is
+not a media relay. On restrictive networks a direct connection may fail even when both
+users can reach MaHoura over HTTPS/Tailscale. For reliable cross-network calls, use a reachable
+TURN service and set these optional values in the relevant `.env.dev` or `.env.prod`:
+
+```dotenv
+PARTY_CALL_STUN_URL=stun:stun.l.google.com:19302
+PARTY_CALL_TURN_URL=turns:your-turn-host.example:5349
+PARTY_CALL_TURN_USERNAME=your-turn-user
+PARTY_CALL_TURN_PASSWORD=your-turn-password
+```
+
+The TURN hostname above is a placeholder, not a provided server. Use scoped credentials;
+room members can inspect ICE credentials in their own browser. Set `PARTY_CALL_STUN_URL=`
+to disable public STUN for a local-only deployment. Recreate the API container with the
+current image after changing these values. TURN relays encrypted media if a direct ICE
+route is unavailable; no TURN server is bundled. Keep MaHoura on a private network.
+
+`pnpm party:smoke dev --mkv` checks authenticated call signaling alongside the existing
+film and chat scenarios. For the media path, use the browser acceptance test or two real
+browsers: join, enable each device, verify audio/video, toggle off, switch films, and leave.

@@ -3,7 +3,7 @@ export const runtime = 'nodejs';
 
 const roomId = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const allowed = new RegExp(
-  `^rooms(?:/${roomId}(?:/(?:join|events|video|playback|chat|reaction|typing|queue(?:/(?:select|move|${roomId}))?))?)?$`,
+  `^rooms(?:/${roomId}(?:/(?:join|events|video|playback|chat|reaction|typing|call|queue(?:/(?:select|move|${roomId}))?))?)?$`,
 );
 const maxChunk = 4 * 1024 * 1024;
 type Context = { params: Promise<{ path: string[] }> };
@@ -27,7 +27,8 @@ async function proxy(request: Request, context: Context) {
   }
   let body: ArrayBuffer | undefined;
   if (unsafe && request.body) {
-    const limit = request.method === 'PUT' ? maxChunk : 16 * 1024;
+    const limit =
+      request.method === 'PUT' ? maxChunk : path.endsWith('/call') ? 96 * 1024 : 16 * 1024;
     if (Number(request.headers.get('content-length')) > limit)
       return new Response('Body too large', { status: 413 });
     const reader = request.body.getReader();

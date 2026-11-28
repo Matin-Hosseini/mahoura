@@ -1,0 +1,197 @@
+.panel {
+  background: #1d1b23;
+  border: 1px solid #3c333e;
+  border-radius: 14px;
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.header,
+.heading,
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.heading {
+  min-width: 0;
+  gap: 10px;
+}
+.heading h2 {
+  font-size: 15px;
+  font-weight: 600;
+}
+.heading p,
+.hint {
+  color: #b4a9b5;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  color: #e9a1b5;
+  background: #302a35;
+}
+.controls {
+  flex-wrap: wrap;
+}
+.controls button,
+.join,
+.enableAudio {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid #493e4a;
+  border-radius: 8px;
+  background: #302a35;
+  color: #f7f1f1;
+  cursor: pointer;
+  min-height: 40px;
+  font-size: 13px;
+}
+.controls button {
+  width: 40px;
+  font-size: 18px;
+}
+.controls button[aria-pressed='true'] {
+  background: #493142;
+  border-color: #b77c91;
+  color: #f8c7d4;
+}
+.controls button:hover:not(:disabled),
+.join:hover:not(:disabled) {
+  border-color: #e9a1b5;
+}
+.controls button:focus-visible,
+.join:focus-visible,
+.enableAudio:focus-visible {
+  outline: 2px solid #e9a1b5;
+  outline-offset: 3px;
+}
+.controls button:disabled,
+.join:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.controls .hangup {
+  background: #56303b;
+  border-color: #9c596a;
+  color: #ffd2da;
+}
+.join {
+  padding: 0 14px;
+  background: #e9a1b5;
+  color: #251922;
+  border-color: #e9a1b5;
+  font-weight: 600;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.tile {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  max-height: 200px;
+  overflow: hidden;
+  background: #141116;
+  border: 1px solid #3c333e;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+}
+.video {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  object-fit: cover;
+}
+.hiddenVideo {
+  opacity: 0;
+}
+.mirror {
+  transform: scaleX(-1);
+}
+.avatar {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #493142;
+  color: #f8c7d4;
+  font-size: 20px;
+}
+.tileLabel {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 10px;
+  color: #f7f1f1;
+  background: #100e12c9;
+  font-size: 12px;
+}
+.tileLabel span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tileLabel svg {
+  flex-shrink: 0;
+}
+.enableAudio {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 0 9px;
+  background: #493142;
+}
+/* Visually hide previews, not media elements: call audio must keep playing. */
+.collapsed {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.collapsed:focus-within {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+}
+.error {
+  font-size: 13px;
+  color: #ffd2da;
+  line-height: 1.5;
+}
+@media (max-width: 440px) {
+  .panel {
+    padding: 11px;
+  }
+  .controls button {
+    width: 44px;
+    min-height: 44px;
+  }
+  .tileLabel {
+    padding: 5px 6px;
+    font-size: 11px;
+  }
+}

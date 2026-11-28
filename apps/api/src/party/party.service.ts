@@ -18,6 +18,7 @@ import { Pool, type PoolClient } from 'pg';
 import { PARTY_SCHEMA } from './party.schema';
 import { startMkvConversion } from './party.media';
 import { PartyTyping } from './party.typing';
+import { PartyCall, callIceServers } from './party.call';
 import {
   CHUNK_BYTES,
   MAX_VIDEO_BYTES,
@@ -80,6 +81,7 @@ export class PartyService implements OnModuleDestroy {
   private schema?: Promise<void>;
   private readonly directory = resolve(process.env.PARTY_MEDIA_DIR ?? '.party-media');
   private readonly signals = new EventEmitter();
+  private readonly calls = new PartyCall();
   private readonly typing = new PartyTyping((id) => this.notify(id));
   private readonly sweep?: ReturnType<typeof setInterval>;
   private closing = false;
@@ -357,6 +359,7 @@ export class PartyService implements OnModuleDestroy {
         chat: chat.rows.reverse(),
         reactions: recent.rows.reverse(),
         typing: this.typing.snapshot(id),
+        call: this.calls.presence(id),
       };
     });
     // Also restarts interrupted preparation after an API restart. SSE polling
@@ -664,6 +667,15 @@ export class PartyService implements OnModuleDestroy {
     return this.snapshot(id, secret);
   }
 
+  async call(id: string, secret: unknown, body: Record<string, unknown>) {
+    await this.ready();
+    return this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      const role = this.role(room, secret);
+      return { ...this.calls.exchange(id, role, body), iceServers: callIceServers() };
+    });
+  }
+
   async setTyping(id: string, secret: unknown, value: unknown) {
     if (typeof value !== 'boolean') throw new BadRequestException('Invalid typing state.');
     await this.ready();
@@ -705,6 +717,7 @@ export class PartyService implements OnModuleDestroy {
   }
 
   private async cleanup() {
+    this.calls.sweep();
     await this.ready();
     await this.transaction(async (client) => {
       const { rows } = await client.query<Pick<Room, 'id' | 'video_version' | 'active_media_id'>>(
@@ -712,6 +725,7 @@ export class PartyService implements OnModuleDestroy {
       );
       for (const { id, video_version, active_media_id } of rows) {
         this.typing.delete(id);
+        this.calls.delete(id);
         // Wait for the process to close, not its database update (which also
         // takes the room lock), before deleting media.
         if (this.conversion?.id === id) await this.conversion.stop();
@@ -743,6 +757,7 @@ export class PartyService implements OnModuleDestroy {
     this.closing = true;
     clearInterval(this.sweep);
     this.typing.clear();
+    this.calls.clear();
     const conversion = this.conversion;
     if (conversion) {
       await conversion.stop();
