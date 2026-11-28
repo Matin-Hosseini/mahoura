@@ -63,6 +63,10 @@ services:
       REDIS_PORT: '6379'
       REDIS_PASSWORD: ${PROD_REDIS_PASSWORD:?Run node scripts/init-docker-env.mjs first}
       PARTY_MEDIA_DIR: /var/lib/mahoura/media
+      PARTY_CALL_STUN_URL: ${PARTY_CALL_STUN_URL-stun:stun.l.google.com:19302}
+      PARTY_CALL_TURN_URL: ${PARTY_CALL_TURN_URL:-}
+      PARTY_CALL_TURN_USERNAME: ${PARTY_CALL_TURN_USERNAME:-}
+      PARTY_CALL_TURN_PASSWORD: ${PARTY_CALL_TURN_PASSWORD:-}
     ports:
       - '127.0.0.1:8081:3001'
     depends_on:
