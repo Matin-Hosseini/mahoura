@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -94,6 +94,41 @@ try {
   const guest = cookie(joined);
   assert.notEqual(guest, host);
   assert.equal((await json(room, { cookie: guest })).role, 'guest');
+  // The actual media travels over WebRTC; verify signaling access and isolation here.
+  const callPath = `${room}/call`;
+  const hostSignal = {
+    session: randomUUID(),
+    pair: null,
+    mic: false,
+    camera: false,
+    description: null,
+    candidates: [],
+  };
+  const guestSignal = { ...hostSignal, session: randomUUID() };
+  const exchange = (cookie, body) => json(callPath, { method: 'POST', cookie, json: body });
+  await call(callPath, { method: 'POST', json: hostSignal, status: 401 });
+  assert.equal((await exchange(host, hostSignal)).pair, null);
+  const paired = await exchange(guest, guestSignal);
+  assert(paired.pair);
+  assert.equal((await json(room, { cookie: host })).call.guest, true);
+  const offer = { type: 'offer', sdp: 'v=0\r\n' };
+  await exchange(host, { ...hostSignal, pair: paired.pair, description: offer, mic: true });
+  assert.deepEqual(
+    (await exchange(guest, { ...guestSignal, pair: paired.pair })).peer.description,
+    offer,
+  );
+  await call(callPath, {
+    method: 'POST',
+    cookie: host,
+    json: { ...hostSignal, session: randomUUID() },
+    status: 409,
+  });
+  await exchange(guest, { session: guestSignal.session, leave: true });
+  assert.equal((await exchange(host, hostSignal)).peer, null);
+  await exchange(host, { session: hostSignal.session, leave: true });
+  assert.deepEqual((await json(room, { cookie: host })).call, { host: false, guest: false });
+  console.log(`${mode}: authenticated call signaling, pairing and leave OK.`);
+
   await call(`${room}/join`, {
     method: 'POST',
     json: { invite: initial.invite, name: 'Third person' },
