@@ -138,8 +138,13 @@ try {
   await call(`${room}/playback`, {
     method: 'POST',
     cookie: guest,
-    json: { playing: true, position: 0 },
-    status: 403,
+    json: { playing: true, position: 0, version: 0 },
+    status: 409,
+  });
+  await call(`${room}/playback`, {
+    method: 'POST',
+    json: { playing: true, position: 0, version: 0 },
+    status: 401,
   });
   await call(room, { method: 'DELETE', cookie: guest, status: 403 });
 
@@ -245,22 +250,42 @@ try {
   await json(`${room}/playback`, {
     method: 'POST',
     cookie: host,
-    json: { playing: true, position: 2 },
+    json: { playing: true, position: 2, version: firstVideoVersion },
   });
   await waitFor(reader, (state) => state.playback.playing && state.playback.position === 2);
   await json(`${room}/playback`, {
     method: 'POST',
-    cookie: host,
-    json: { playing: false, position: 3 },
+    cookie: guest,
+    json: { playing: false, position: 3, version: firstVideoVersion },
   });
   await waitFor(reader, (state) => !state.playback.playing && state.playback.position === 3);
+  assert.equal((await json(room, { cookie: host })).playback.playing, false);
+  await json(`${room}/playback`, {
+    method: 'POST',
+    cookie: guest,
+    json: { playing: true, position: 8, version: firstVideoVersion },
+  });
+  await waitFor(reader, (state) => state.playback.playing && state.playback.position === 8);
+  await json(`${room}/playback`, {
+    method: 'POST',
+    cookie: guest,
+    json: { playing: false, position: 12, version: firstVideoVersion },
+  });
+  await waitFor(reader, (state) => !state.playback.playing && state.playback.position === 12);
+  assert.equal((await json(room, { cookie: host })).playback.position, 12);
+  await call(`${room}/playback`, {
+    method: 'POST',
+    cookie: guest,
+    json: { playing: false, position: 0 },
+    status: 400,
+  });
   await json(`${room}/reaction`, { method: 'POST', cookie: host, json: { content: '❤️' } });
   await waitFor(reader, (state) => state.reactions.some((event) => event.content === '❤️'));
   assert.equal((await json(room, { cookie: host })).chat.at(-1).content, 'Hello from guest');
   await json(`${room}/playback`, {
     method: 'POST',
     cookie: host,
-    json: { playing: false, position: 32, completed: true },
+    json: { playing: false, position: 32, completed: true, version: firstVideoVersion },
   });
   await waitFor(reader, (state) => state.video?.completed === true);
 
@@ -278,7 +303,7 @@ try {
   await call(`${room}/video?v=${firstVideoVersion}`, { cookie: guest, status: 409 });
   await call(`${room}/playback`, {
     method: 'POST',
-    cookie: host,
+    cookie: guest,
     json: { playing: true, position: 0, version: firstVideoVersion },
     status: 409,
   });
@@ -306,7 +331,8 @@ try {
       status,
     });
   const selection = { id: third.id, version: next.video.version };
-  await call(`${queueUrl}/select`, { method: 'POST', cookie: guest, json: selection, status: 403 });
+  await call(`${queueUrl}/select`, { method: 'POST', cookie: guest, json: selection, status: 409 });
+  await call(`${queueUrl}/select`, { method: 'POST', json: selection, status: 401 });
   await call(`${queueUrl}/select`, { method: 'POST', cookie: host, json: selection, status: 409 });
   await queuePut(third, 0, sample, guest, 403);
   await queuePut(third, 1, sample.subarray(0, 12), host, 409);
@@ -316,6 +342,13 @@ try {
   assert.equal(queueResume.uploaded, 12);
   await queuePut(third, 12, sample.subarray(12));
   await queuePut(fourth, 0, nextSample);
+  // Automatic advance must not replace a film that the other viewer has replayed.
+  await call(`${queueUrl}/select`, {
+    method: 'POST',
+    cookie: host,
+    json: { ...selection, onlyIfCompleted: true },
+    status: 409,
+  });
   const queueState = await json(room, { cookie: guest });
   assert.equal(queueState.video.version, next.video.version);
   assert.deepEqual(
@@ -350,13 +383,13 @@ try {
   );
   await call(`${queueUrl}/select`, {
     method: 'POST',
-    cookie: host,
+    cookie: guest,
     json: { ...selection, version: firstVideoVersion },
     status: 409,
   });
   const promoted = await json(`${queueUrl}/select`, {
     method: 'POST',
-    cookie: host,
+    cookie: guest,
     json: selection,
   });
   assert.equal(promoted.video.name, queuedMeta.name);
@@ -384,7 +417,7 @@ try {
   await call(room, { cookie: guest, status: 404 });
   room = undefined;
   console.log(
-    `${mode}: private room, one-time invite, upload/resume, sequential films, persistent playlist, reorder/remove, byte ranges, SSE playback, typing, chat, reactions and cleanup OK.`,
+    `${mode}: private room, one-time invite, upload/resume, sequential films, persistent playlist, reorder/remove, byte ranges, shared SSE playback and guest film selection, typing, chat, reactions and cleanup OK.`,
   );
   if (process.argv.includes('--mkv')) {
     const mkv = Buffer.from(

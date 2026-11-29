@@ -101,54 +101,56 @@ export function Playlist({
                     />
                   )}
                 </div>
-                {host && (
-                  <div className={styles.queueActions}>
-                    <button
-                      type="button"
-                      title="Load film"
-                      aria-label={`Load ${film.name}`}
-                      disabled={!complete || !canSelect}
-                      onClick={() => {
-                        onAction('select', film.id);
-                      }}
-                    >
-                      <LuPlay aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Move up"
-                      aria-label={`Move ${film.name} up`}
-                      disabled={index === 0 || busy || !connected}
-                      onClick={() => {
-                        onAction('move', film.id, -1);
-                      }}
-                    >
-                      <LuChevronUp aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Move down"
-                      aria-label={`Move ${film.name} down`}
-                      disabled={index === queue.length - 1 || busy || !connected}
-                      onClick={() => {
-                        onAction('move', film.id, 1);
-                      }}
-                    >
-                      <LuChevronDown aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Remove film"
-                      aria-label={`Remove ${film.name}`}
-                      disabled={!!queueUploading || busy || !connected}
-                      onClick={() => {
-                        onAction('remove', film.id);
-                      }}
-                    >
-                      <LuTrash2 aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
+                <div className={styles.queueActions}>
+                  <button
+                    type="button"
+                    title="Load film"
+                    aria-label={`Load ${film.name}`}
+                    disabled={!complete || !canSelect}
+                    onClick={() => {
+                      onAction('select', film.id);
+                    }}
+                  >
+                    <LuPlay aria-hidden="true" />
+                  </button>
+                  {host && (
+                    <>
+                      <button
+                        type="button"
+                        title="Move up"
+                        aria-label={`Move ${film.name} up`}
+                        disabled={index === 0 || busy || !connected}
+                        onClick={() => {
+                          onAction('move', film.id, -1);
+                        }}
+                      >
+                        <LuChevronUp aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Move down"
+                        aria-label={`Move ${film.name} down`}
+                        disabled={index === queue.length - 1 || busy || !connected}
+                        onClick={() => {
+                          onAction('move', film.id, 1);
+                        }}
+                      >
+                        <LuChevronDown aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Remove film"
+                        aria-label={`Remove ${film.name}`}
+                        disabled={!!queueUploading || busy || !connected}
+                        onClick={() => {
+                          onAction('remove', film.id);
+                        }}
+                      >
+                        <LuTrash2 aria-hidden="true" />
+                      </button>
+                    </>
+                  )}
+                </div>
               </li>
             );
           })}

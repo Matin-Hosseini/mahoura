@@ -332,7 +332,8 @@ export function WatchRoom({ id }: { id: string }) {
     direction?: number,
   ) {
     const state = current.current;
-    if (!state || state.role !== 'host' || command.current || queueBusy) return;
+    if (!state || command.current || queueBusy) return;
+    if (action !== 'select' && state.role !== 'host') return;
     if (action === 'remove' && queueLock.current) return;
     if (action === 'select' && uploadLock.current) return;
     if (
@@ -377,8 +378,7 @@ export function WatchRoom({ id }: { id: string }) {
     const state = current.current;
     if (
       !element ||
-      state?.role !== 'host' ||
-      !state.video?.ready ||
+      !state?.video?.ready ||
       !element.getAttribute('src')?.endsWith(`?v=${state.video.version}`)
     )
       return;
@@ -408,8 +408,20 @@ export function WatchRoom({ id }: { id: string }) {
       });
       accept(updated);
       const first = updated.queue?.[0];
-      if (completed && autoNext && first && first.uploaded === first.size) {
-        accept(await api<Snapshot>(`${path}/queue/select`, 'POST', { id: first.id, version }));
+      if (
+        completed &&
+        state.role === 'host' &&
+        autoNext &&
+        first &&
+        first.uploaded === first.size
+      ) {
+        accept(
+          await api<Snapshot>(`${path}/queue/select`, 'POST', {
+            id: first.id,
+            version,
+            onlyIfCompleted: true,
+          }),
+        );
       }
     } catch (error) {
       report(error);
@@ -568,9 +580,7 @@ export function WatchRoom({ id }: { id: string }) {
           </h1>
         </div>
         <div className={styles.roomActions}>
-          <span className={styles.role}>
-            {host ? 'Host · You control playback' : 'Guest · Following host'}
-          </span>
+          <span className={styles.role}>{host ? 'Host' : 'Guest'} · Shared playback</span>
           {host && snapshot.invite && (
             <div className={styles.inviteCompact}>
               <input
@@ -716,7 +726,7 @@ export function WatchRoom({ id }: { id: string }) {
               <h2>{snapshot.video?.name ?? 'No film selected'}</h2>
               {snapshot.video?.completed && !host && (
                 <small className={styles.nextFilmHint}>
-                  The film has ended. Waiting for the next one…
+                  The film has ended. Replay or choose the next queued film.
                 </small>
               )}
             </div>

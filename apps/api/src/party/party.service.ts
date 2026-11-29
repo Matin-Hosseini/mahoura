@@ -524,12 +524,16 @@ export class PartyService implements OnModuleDestroy {
     if (typeof filmId !== 'string' || !validId(filmId))
       throw new NotFoundException('Film not found.');
     const version = integer(body.version, 0, 2_147_483_647);
+    if (body.onlyIfCompleted !== undefined && typeof body.onlyIfCompleted !== 'boolean')
+      throw new BadRequestException('Invalid automatic selection condition.');
     await this.ready();
     const previous = await this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(820032)');
       const room = await this.room(client, id, true);
-      this.host(room, secret);
+      this.role(room, secret);
       this.checkVersion(room, version);
+      if (body.onlyIfCompleted === true && !room.video_completed)
+        throw new ConflictException('The current film is no longer completed.');
       if (room.video_name && !videoReady(room) && room.video_conversion !== 'failed')
         throw new ConflictException('Wait for the current film to finish uploading or preparing.');
       const { rows } = await client.query<QueueFilm>(
@@ -651,8 +655,8 @@ export class PartyService implements OnModuleDestroy {
     await this.ready();
     await this.transaction(async (client) => {
       const room = await this.room(client, id, true);
-      this.host(room, secret);
-      this.checkVersion(room, body.version);
+      this.role(room, secret);
+      this.checkVersion(room, integer(body.version, 0, 2_147_483_647));
       if (!videoReady(room)) throw new ConflictException('Video is not ready.');
       await client.query(
         `UPDATE party_rooms

@@ -43,13 +43,17 @@ describe('Playlist', () => {
     expect(onAutoNext).toHaveBeenCalledWith(false);
   });
 
-  it('shows the same queue to the guest without management actions', () => {
-    setup(false);
+  it('lets the guest select a ready film without editing the queue', () => {
+    const { onAction } = setup(false);
     expect(screen.getByText('first.mp4')).toBeInTheDocument();
     expect(
       screen.getByRole('progressbar', { name: 'Upload progress: second.mkv' }),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Load first.mp4' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Load first.mp4' }));
+    expect(onAction).toHaveBeenCalledWith('select', 'one');
+    expect(screen.getByRole('button', { name: 'Load second.mkv' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Remove first.mp4' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Move first.mp4 down' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Add films to playlist')).not.toBeInTheDocument();
   });
 });
