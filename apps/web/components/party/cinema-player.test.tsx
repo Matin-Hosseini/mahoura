@@ -1,9 +1,18 @@
 import { createRef } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CinemaPlayer } from './cinema-player';
 
-function setup(host = true) {
+beforeEach(() => {
+  window.localStorage.setItem('mahoura:ambient-light', 'on');
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  window.localStorage.removeItem('mahoura:ambient-light');
+});
+
+function setup(host = true, playing = false, blocked = false) {
   const video = createRef<HTMLVideoElement>();
   const onControl = vi.fn();
   const onVolume = vi.fn();
@@ -16,9 +25,9 @@ function setup(host = true) {
       src="/video?v=1"
       title="Test film"
       host={host}
-      playing={false}
+      playing={playing}
       disabled={false}
-      blocked={false}
+      blocked={blocked}
       volume={0.75}
       muted={false}
       theater={false}
@@ -59,17 +68,41 @@ describe('CinemaPlayer', () => {
     expect(onTheater).toHaveBeenCalledOnce();
   });
 
-  it('keeps guest volume local and does not expose host playback commands', () => {
-    const { onControl, onVolume, onUnlock } = setup(false);
-    expect(screen.queryByRole('slider', { name: 'Seek position' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Next film' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Enable playback' }));
-    expect(onUnlock).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
-    expect(onVolume).toHaveBeenCalledWith(0.75, true);
+  it('lets the guest play, seek, jump and select the next film', () => {
+    const { onControl, onVolume, onNext } = setup(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(onControl).toHaveBeenLastCalledWith(true, undefined);
+    fireEvent.change(screen.getByRole('slider', { name: 'Seek position' }), {
+      target: { value: '55' },
+    });
+    expect(onControl).toHaveBeenLastCalledWith(false, 55);
     fireEvent.keyDown(screen.getByRole('region', { name: 'Video player: Test film' }), {
       key: 'ArrowRight',
     });
+    expect(onControl).toHaveBeenLastCalledWith(false, 30);
+    fireEvent.click(screen.getByRole('button', { name: 'Next film' }));
+    expect(onNext).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+    expect(onVolume).toHaveBeenCalledWith(0.75, true);
+  });
+
+  it('lets the guest pause shared playback even when local autoplay is blocked', () => {
+    const { onControl, onUnlock } = setup(false, true, true);
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(onControl).toHaveBeenLastCalledWith(false, undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Enable playback / sound' }));
+    expect(onUnlock).toHaveBeenCalledOnce();
+  });
+
+  it('toggles ambient lighting locally and saves the preference', () => {
+    const { onControl } = setup(false);
+    const button = screen.getByRole('button', { name: 'Ambient lighting' });
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    expect(window.localStorage.getItem('mahoura:ambient-light')).toBe('off');
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-pressed', 'true');
     expect(onControl).not.toHaveBeenCalled();
   });
 });
