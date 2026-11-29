@@ -29,10 +29,28 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
       .setInputFiles({ name: 'sample.webm', mimeType: 'video/webm', buffer: clip });
     await expect(host.locator('video')).toBeVisible();
     await expect(guest.locator('video')).toBeVisible();
-    await guest.getByRole('button', { name: 'Enable playback', exact: true }).click();
-    await host.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect(guest.getByRole('slider', { name: 'Seek position' })).toBeEnabled();
+    await expect
+      .poll(() =>
+        host.locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
+          const context = canvas.getContext('2d');
+          return context?.getImageData(16, 9, 1, 1).data[3] ?? 0;
+        }),
+      )
+      .toBeGreaterThan(0);
+    const ambient = guest.getByRole('button', { name: 'Ambient lighting' });
+    await ambient.click();
+    await expect(ambient).toHaveAttribute('aria-pressed', 'false');
+    await expect(host.getByRole('button', { name: 'Ambient lighting' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await guest.getByRole('button', { name: 'Play', exact: true }).click();
     await expect
       .poll(() => guest.locator('video').evaluate((element: HTMLVideoElement) => element.paused))
+      .toBe(false);
+    await expect
+      .poll(() => host.locator('video').evaluate((element: HTMLVideoElement) => element.paused))
       .toBe(false);
     await expect
       .poll(async () => {
@@ -44,10 +62,22 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
         return Math.abs((times[0] ?? 0) - (times[1] ?? 0));
       })
       .toBeLessThan(2);
-    await host.getByRole('button', { name: 'Pause', exact: true }).click();
+    await guest.getByRole('button', { name: 'Pause', exact: true }).click();
     await expect
-      .poll(() => guest.locator('video').evaluate((element: HTMLVideoElement) => element.paused))
+      .poll(() => host.locator('video').evaluate((element: HTMLVideoElement) => element.paused))
       .toBe(true);
+    await guest.getByRole('slider', { name: 'Seek position' }).fill('3');
+    await expect
+      .poll(() =>
+        host.locator('video').evaluate((element: HTMLVideoElement) => element.currentTime),
+      )
+      .toBeCloseTo(3, 0);
+    await host.getByRole('slider', { name: 'Seek position' }).fill('0');
+    await expect
+      .poll(() =>
+        guest.locator('video').evaluate((element: HTMLVideoElement) => element.currentTime),
+      )
+      .toBeCloseTo(0, 0);
     await guest.getByLabel('Chat message').fill('Watching together!');
     await expect(host.getByText('Guest is typing…')).toBeVisible();
     await guest.getByRole('button', { name: 'Send', exact: true }).click();
@@ -58,6 +88,10 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
     await guest.reload();
     await expect(guest.getByText('Live room')).toBeVisible();
     await expect(guest.getByText('Watching together!')).toBeVisible();
+    await expect(guest.getByRole('button', { name: 'Ambient lighting' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
     const firstSource = await host.locator('video').getAttribute('src');
     await host.getByLabel('Add films to playlist').setInputFiles([
       { name: 'second.webm', mimeType: 'video/webm', buffer: clip },
