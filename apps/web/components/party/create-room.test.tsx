@@ -21,6 +21,7 @@ describe('CreateRoom', () => {
     render(<CreateRoom />);
     const button = screen.getByRole('button', { name: /create a room/i });
     expect(button).toBeDisabled();
+    expect(screen.getByRole('link', { name: 'MaHoura home' })).toHaveAttribute('href', '/');
     await user.type(screen.getByLabelText('Your name'), 'Host');
     expect(screen.queryByLabelText(/host access code/i)).not.toBeInTheDocument();
     await user.click(button);
@@ -32,5 +33,24 @@ describe('CreateRoom', () => {
       }),
     );
     expect(push).toHaveBeenCalledWith('/room/room-id');
+  });
+
+  it('shows a server error and allows the user to retry', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ message: 'Room creation failed.' }), { status: 503 }),
+        ),
+    );
+    const user = userEvent.setup();
+    render(<CreateRoom />);
+    await user.type(screen.getByLabelText('Your name'), 'Host');
+    const button = screen.getByRole('button', { name: 'Create a room' });
+    await user.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Room creation failed.');
+    expect(button).toBeEnabled();
+    expect(push).not.toHaveBeenCalled();
   });
 });

@@ -19,8 +19,10 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
     await host.getByLabel('Your name').fill('Host');
     await host.getByRole('button', { name: 'Create a room' }).click();
     await expect(host.getByText('Live room')).toBeVisible();
+    await expect(host.getByRole('link', { name: 'MaHoura home' })).toBeVisible();
     const link = await host.getByLabel('Invitation link').inputValue();
     await guest.goto(link);
+    await expect(guest.getByRole('link', { name: 'MaHoura home' })).toBeVisible();
     await guest.getByLabel('Your name').fill('Guest');
     await guest.getByRole('button', { name: 'Join private room' }).click();
     await expect(guest.getByText('Live room')).toBeVisible();
