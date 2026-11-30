@@ -39,11 +39,33 @@ screen redesign.
 - `BrandMark` provides the shared accessible home link; `BrandArtwork` is decorative because the
   adjacent text already identifies the product. All artwork is local, with explicit image sizes.
 - `EntryShell`, `EntryCard` and `EntrySubmit` are reused for creation and invitations. Magic UI's
-  Shine Border and Shimmer Button are limited to entry surfaces; the cinema stays quiet. Existing
+  Shine Border and Shimmer Button are used on entry surfaces; the empty screen also has a subtle
+  Shine Border. The active cinema stays quiet. Existing
   reduced-motion CSS pauses the decorative loops.
-- The room retains its existing layout structure, upload, shared playback, call signaling and chat logic. This
-  redesign changes appearance rather than permissions, APIs, storage or session handling.
+- The room retains its upload, shared playback, call signaling and chat logic. The redesign changes
+  presentation rather than permissions, APIs, storage or session handling.
 
 Test the entry flow at desktop and mobile widths using `apps/web/e2e/brand.spec.ts`. The brand
 unit tests also check local asset headers and contrast of the key semantic tokens. A logo derived
 from a raster source is not an editable SVG; retain the original PNG for future brand work.
+
+## Cinema room layout
+
+The screen and queue occupy the main column; the companion column groups the call with chat.
+Below 1000px, the screen, companion and queue stack in that order. On larger, taller screens
+only the companion column sticks while scrolling. Chat messages have their own bounded scroll area.
+
+Hide chat widens the cinema without leaving the call. Cinema focus (also the player's Theater mode
+or T shortcut) hides chat and the playlist, while keeping the call controls available below the
+screen. On sufficiently tall desktop screens the focused player is also constrained by viewport
+height. The film, call and playlist stay mounted; local view changes send no playback or signaling
+commands. Reopening chat from focus exits focus mode. Focus mode never disables a camera or mic:
+use the explicit call controls to do so. Auto-next and ongoing uploads continue as usual.
+
+The empty screen uses a slow Magic UI Shine Border, which is not rendered once a film is uploaded.
+The active player retains its existing ambient effect and shared playback controls. The view state
+is local to the current page; a reload restores the default layout.
+
+Test view-state transitions with `pnpm --filter web test room-view` and use the watch-party and
+private-call Playwright scenarios to check that changing views preserves media elements, drafts,
+messages and the active call. These are browser scenarios, not covered by the API smoke test.
