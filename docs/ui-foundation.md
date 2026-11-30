@@ -69,3 +69,16 @@ is local to the current page; a reload restores the default layout.
 Test view-state transitions with `pnpm --filter web test room-view` and use the watch-party and
 private-call Playwright scenarios to check that changing views preserves media elements, drafts,
 messages and the active call. These are browser scenarios, not covered by the API smoke test.
+
+## Local player settings and subtitles
+
+The gear button opens settings inside the player, including fullscreen. The skip interval can be
+set to 5, 10, 15 or 30 seconds; actual skip commands still update shared playback. The captions
+button (or C while the player is focused) toggles local subtitles, or opens settings if no file is loaded.
+Each participant can select an SRT or WebVTT file up to 2 MiB (UTF-8 or BOM-marked UTF-16), adjust
+caption size and move captions earlier/later in 0.5-second steps up to 30 seconds. Positive delay
+shows captions later. Files are parsed in memory as plain text; no upload, external service, or
+HTML rendering occurs. Basic inline formatting and WebVTT positioning are not retained.
+Settings and subtitle files reset when a different media version is mounted or the page reloads.
+Playback speed remains at 1× because the current room clock assumes that rate; changing it would
+require a shared server-side playback-rate protocol.
