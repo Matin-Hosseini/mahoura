@@ -27,3 +27,23 @@ pnpm --filter web test tests/magicui-animations.test.ts
 Run `pnpm verify` before integrating changes. This checks compilation and tests, not the visual
 behavior of every imported component. Verify selected effects in a real browser as part of each
 screen redesign.
+
+## MaHoura brand and entry experience
+
+- `apps/web/app/brand-theme.css` is the dark-first semantic color source. Tailwind/shadcn theme
+  variables and the cinema, chat, queue and call CSS Modules use the same palette. Keep screen
+  blacks and translucent player overlays separate from decorative brand colors.
+- `apps/web/public/logo.png` is the user-supplied original. The derived assets under `public/brand`
+  retain its artwork and colors: a transparent 640px WebP lockup and a 256px PNG symbol. The
+  Next.js file-convention icons use the symbol (16/32/48/64px ICO and 180px Apple icon on the midnight background).
+- `BrandMark` provides the shared accessible home link; `BrandArtwork` is decorative because the
+  adjacent text already identifies the product. All artwork is local, with explicit image sizes.
+- `EntryShell`, `EntryCard` and `EntrySubmit` are reused for creation and invitations. Magic UI's
+  Shine Border and Shimmer Button are limited to entry surfaces; the cinema stays quiet. Existing
+  reduced-motion CSS pauses the decorative loops.
+- The room retains its existing layout structure, upload, shared playback, call signaling and chat logic. This
+  redesign changes appearance rather than permissions, APIs, storage or session handling.
+
+Test the entry flow at desktop and mobile widths using `apps/web/e2e/brand.spec.ts`. The brand
+unit tests also check local asset headers and contrast of the key semantic tokens. A logo derived
+from a raster source is not an editable SVG; retain the original PNG for future brand work.
