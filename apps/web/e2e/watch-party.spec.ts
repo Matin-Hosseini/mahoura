@@ -80,6 +80,19 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
         guest.locator('video').evaluate((element: HTMLVideoElement) => element.currentTime),
       )
       .toBeCloseTo(0, 0);
+    // Subtitle files are local: choosing one never affects the other participant.
+    await guest.getByRole('button', { name: 'Player settings' }).click();
+    await guest.getByLabel('Choose subtitle file (.srt, .vtt)').setInputFiles({
+      name: 'local.srt',
+      mimeType: 'application/x-subrip',
+      buffer: Buffer.from('1\n00:00:00,000 --> 00:00:05,000\nسلام MaHoura'),
+    });
+    await expect(guest.getByText('local.srt', { exact: true })).toBeVisible();
+    await guest.getByRole('button', { name: 'Close player settings' }).click();
+    await expect(guest.getByText('سلام MaHoura', { exact: true })).toBeVisible();
+    await expect(host.getByText('سلام MaHoura', { exact: true })).toHaveCount(0);
+    await guest.getByRole('button', { name: 'Subtitles', exact: true }).click();
+    await expect(guest.getByText('سلام MaHoura', { exact: true })).toHaveCount(0);
     await guest.getByLabel('Chat message').fill('Watching together!');
     await expect(host.getByText('Guest is typing…')).toBeVisible();
     await guest.getByRole('button', { name: 'Send', exact: true }).click();

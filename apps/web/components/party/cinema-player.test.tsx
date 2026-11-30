@@ -46,7 +46,7 @@ function setup(host = true, playing = false, blocked = false) {
   Object.defineProperty(element, 'duration', { configurable: true, value: 120 });
   element.currentTime = 20;
   fireEvent.loadedMetadata(element);
-  return { onControl, onVolume, onUnlock, onNext, onTheater };
+  return { onControl, onVolume, onUnlock, onNext, onTheater, element };
 }
 
 describe('CinemaPlayer', () => {
@@ -103,6 +103,45 @@ describe('CinemaPlayer', () => {
     expect(window.localStorage.getItem('mahoura:ambient-light')).toBe('off');
     fireEvent.click(button);
     expect(button).toHaveAttribute('aria-pressed', 'true');
+    expect(onControl).not.toHaveBeenCalled();
+  });
+  it('changes skip interval locally and restores focus after closing settings', () => {
+    const { onControl } = setup(false);
+    const settings = screen.getByRole('button', { name: 'Player settings' });
+    fireEvent.click(settings);
+    fireEvent.change(screen.getByLabelText('Skip interval'), { target: { value: '30' } });
+    expect(onControl).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close player settings' }));
+    expect(settings).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Forward 30 seconds' }));
+    expect(onControl).toHaveBeenLastCalledWith(false, 50);
+  });
+
+  it('loads, delays and hides a local subtitle without sending playback commands', async () => {
+    const { onControl, element } = setup(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
+    const text = '1\n00:00:19,000 --> 00:00:21,000\nسلام MaHoura';
+    const file = new File([text], 'persian.srt');
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: async () => new TextEncoder().encode(text).buffer,
+    });
+    fireEvent.change(screen.getByLabelText('Choose subtitle file (.srt, .vtt)'), {
+      target: { files: [file] },
+    });
+    await screen.findByText('persian.srt');
+    fireEvent.click(screen.getByRole('button', { name: 'Show subtitles later' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close player settings' }));
+    expect(screen.getByText('سلام MaHoura')).toBeVisible();
+    element.currentTime = 21;
+    fireEvent.seeked(element);
+    expect(screen.getByText('سلام MaHoura')).toBeVisible();
+    element.currentTime = 21.5;
+    fireEvent.seeked(element);
+    expect(screen.queryByText('سلام MaHoura')).not.toBeInTheDocument();
+    element.currentTime = 20;
+    fireEvent.seeked(element);
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
+    expect(screen.queryByText('سلام MaHoura')).not.toBeInTheDocument();
     expect(onControl).not.toHaveBeenCalled();
   });
 });
