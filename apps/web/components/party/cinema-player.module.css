@@ -8,7 +8,7 @@
   inset: 0;
   width: 100%;
   height: 100%;
-  border-radius: 16px;
+  border-radius: var(--brand-radius-md);
   filter: blur(28px) saturate(1.15);
   transform: scale(1.035);
   opacity: 0.6;
@@ -24,7 +24,7 @@
   aspect-ratio: 16 / 9;
   background: var(--brand-screen);
   border: 1px solid var(--brand-border);
-  border-radius: 16px;
+  border-radius: var(--brand-radius-md);
   overflow: hidden;
   color: #fff;
 }
@@ -74,7 +74,7 @@
 .track {
   position: absolute;
   width: 100%;
-  height: 4px;
+  height: 5px;
   background: #ffffff38;
   border-radius: 5px;
   overflow: hidden;
@@ -116,7 +116,7 @@
 .controls {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-wrap: wrap;
 }
 .controls button,
@@ -132,9 +132,9 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 7px;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
   font-size: 20px;
 }
 .controls button small {
@@ -212,12 +212,12 @@
     gap: 1px;
   }
   .controls button {
-    width: 34px;
-    height: 38px;
+    width: 38px;
+    height: 40px;
     font-size: 18px;
   }
   .volume {
-    width: 45px;
+    width: 52px;
   }
   .time {
     font-size: 11px;
@@ -236,9 +236,9 @@
 
 @media (max-width: 440px) {
   .player {
-    min-height: 200px;
+    min-height: 240px;
   }
   .centerPlay {
-    top: 38%;
+    top: 34%;
   }
 }

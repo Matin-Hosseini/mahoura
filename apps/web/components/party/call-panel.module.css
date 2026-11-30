@@ -1,7 +1,7 @@
 .panel {
   background: var(--brand-surface);
   border: 1px solid var(--brand-border);
-  border-radius: 14px;
+  border-radius: var(--brand-radius-md);
   padding: 14px;
   display: grid;
   gap: 12px;
@@ -21,6 +21,7 @@
 .heading {
   min-width: 0;
   gap: 10px;
+  overflow-wrap: anywhere;
 }
 .heading h2 {
   font-size: 15px;
@@ -44,6 +45,7 @@
 }
 .controls {
   flex-wrap: wrap;
+  gap: 6px;
 }
 .controls button,
 .join,
@@ -61,7 +63,8 @@
   font-size: 13px;
 }
 .controls button {
-  width: 40px;
+  width: 42px;
+  min-height: 42px;
   font-size: 18px;
 }
 .controls button[aria-pressed='true'] {
@@ -106,9 +109,9 @@
   aspect-ratio: 16 / 9;
   max-height: 200px;
   overflow: hidden;
-  background: var(--brand-bg);
+  background: radial-gradient(ellipse at 50% 30%, var(--brand-accent-surface), var(--brand-bg) 80%);
   border: 1px solid var(--brand-border);
-  border-radius: 10px;
+  border-radius: 12px;
   display: grid;
   place-items: center;
   isolation: isolate;
@@ -129,12 +132,13 @@
 .avatar {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   background: var(--brand-accent-surface);
   color: var(--brand-accent-soft);
-  font-size: 20px;
+  font-size: 16px;
+  margin-bottom: 16px;
 }
 .tileLabel {
   position: absolute;
