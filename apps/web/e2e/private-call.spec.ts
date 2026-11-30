@@ -82,6 +82,22 @@ test('private call keeps devices opt-in and survives film replacement', async ({
     await host.getByRole('button', { name: 'Load second.webm' }).click();
     await expect(guest.getByRole('heading', { name: 'second.webm' })).toBeVisible();
     await expect(guest.getByText('Call connected')).toBeVisible();
+    const remoteVideo = host.getByLabel('Guest call video');
+    await remoteVideo.evaluate((element) => {
+      element.dataset.layoutCheck = 'original';
+    });
+    await host.getByRole('button', { name: 'Cinema focus' }).click();
+    await expect(host.getByText('Call connected')).toBeVisible();
+    await expect(host.getByRole('button', { name: 'Turn microphone off' })).toBeVisible();
+    await expect(remoteVideo).toHaveAttribute('data-layout-check', 'original');
+    await expect(host.getByRole('region', { name: 'Room chat' })).not.toBeVisible();
+    await host.getByRole('button', { name: 'Show chat' }).click();
+    await expect(host.getByRole('button', { name: 'Cinema focus' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await expect(remoteVideo).toHaveAttribute('data-layout-check', 'original');
+    await expect(host.getByText('Call connected')).toBeVisible();
     await guest.getByLabel('Chat message').fill('Still here!');
     await guest.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(host.getByText('Still here!')).toBeVisible();

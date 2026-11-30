@@ -85,6 +85,42 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
     await guest.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(host.getByText('Watching together!')).toBeVisible();
     await expect(host.getByText('Guest is typing…')).not.toBeVisible();
+    // Local view changes must not remount the film or discard chat drafts/messages.
+    const player = host.getByRole('region', { name: 'Video player: sample.webm' });
+    const before = await player.boundingBox();
+    if (!before) throw new Error('Film player has no layout box.');
+    await host.locator('video').evaluate((element) => {
+      element.dataset.layoutCheck = 'original';
+    });
+    await host.getByLabel('Chat message').fill('Unsent draft');
+    await host.getByRole('button', { name: 'Hide chat' }).click();
+    await expect(host.getByRole('region', { name: 'Room chat' })).not.toBeVisible();
+    await expect(guest.getByRole('region', { name: 'Room chat' })).toBeVisible();
+    await guest.getByLabel('Chat message').fill('A message while chat is hidden');
+    await guest.getByRole('button', { name: 'Send', exact: true }).click();
+    await host.getByRole('button', { name: 'Show chat' }).click();
+    await expect(host.getByText('A message while chat is hidden')).toBeVisible();
+    await expect(host.getByLabel('Chat message')).toHaveValue('Unsent draft');
+    await host.getByLabel('Chat message').fill('');
+    await host.getByRole('button', { name: 'Cinema focus' }).click();
+    await expect(host.getByRole('button', { name: 'Theater mode' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(host.getByRole('region', { name: 'Playlist' })).not.toBeVisible();
+    await expect(host.getByRole('region', { name: 'Private call' })).toBeVisible();
+    await expect(guest.getByRole('region', { name: 'Playlist' })).toBeVisible();
+    const wide = await player.boundingBox();
+    if (!wide) throw new Error('Focused player has no layout box.');
+    expect(wide.width).toBeGreaterThan(before.width);
+    await expect(host.locator('video')).toHaveAttribute('data-layout-check', 'original');
+    await host.getByRole('button', { name: 'Theater mode' }).click();
+    await expect(host.getByRole('button', { name: 'Cinema focus' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await expect(host.getByRole('region', { name: 'Room chat' })).toBeVisible();
+    await expect(host.getByRole('region', { name: 'Playlist' })).toBeVisible();
     await host.getByRole('button', { name: 'Send ❤️ reaction' }).click();
     await expect(guest.locator('span').filter({ hasText: /^❤️$/ })).toBeVisible();
     await guest.reload();
