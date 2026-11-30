@@ -22,8 +22,8 @@
   position: relative;
   isolation: isolate;
   aspect-ratio: 16 / 9;
-  background: #08080b;
-  border: 1px solid #3c333e;
+  background: var(--brand-screen);
+  border: 1px solid var(--brand-border);
   border-radius: 16px;
   overflow: hidden;
   color: #fff;
@@ -88,7 +88,7 @@
   background: #ffffff65;
 }
 .played {
-  background: #e9a1b5;
+  background: var(--brand-accent);
 }
 .timeline input {
   position: relative;
@@ -104,13 +104,13 @@
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: #f7c7d4;
+  background: var(--brand-focus);
 }
 .timeline input::-moz-range-thumb {
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: #f7c7d4;
+  background: var(--brand-focus);
   border: 0;
 }
 .controls {
@@ -159,14 +159,14 @@
   white-space: nowrap;
 }
 .time span {
-  color: #cbc3cb;
+  color: var(--brand-muted);
 }
 .spacer {
   flex: 1;
 }
 .volume {
   width: 64px;
-  accent-color: #e9a1b5;
+  accent-color: var(--brand-accent);
 }
 .centerPlay,
 .waiting,
@@ -196,8 +196,8 @@
   white-space: nowrap;
 }
 .unlock {
-  background: #e9a1b5;
-  color: #241820;
+  background: var(--brand-accent);
+  color: var(--brand-accent-ink);
   font-weight: 650;
 }
 @media (max-width: 600px) {

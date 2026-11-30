@@ -1,6 +1,6 @@
 .panel {
-  background: #1d1b23;
-  border: 1px solid #3c333e;
+  background: var(--brand-surface);
+  border: 1px solid var(--brand-border);
   border-radius: 14px;
   padding: 14px;
   display: grid;
@@ -28,7 +28,7 @@
 }
 .heading p,
 .hint {
-  color: #b4a9b5;
+  color: var(--brand-muted);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -39,8 +39,8 @@
   height: 36px;
   flex-shrink: 0;
   border-radius: 9px;
-  color: #e9a1b5;
-  background: #302a35;
+  color: var(--brand-accent);
+  background: var(--brand-raised);
 }
 .controls {
   flex-wrap: wrap;
@@ -52,10 +52,10 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
-  border: 1px solid #493e4a;
+  border: 1px solid var(--brand-input-border);
   border-radius: 8px;
-  background: #302a35;
-  color: #f7f1f1;
+  background: var(--brand-raised);
+  color: var(--brand-text);
   cursor: pointer;
   min-height: 40px;
   font-size: 13px;
@@ -65,18 +65,18 @@
   font-size: 18px;
 }
 .controls button[aria-pressed='true'] {
-  background: #493142;
-  border-color: #b77c91;
-  color: #f8c7d4;
+  background: var(--brand-accent-surface);
+  border-color: var(--brand-danger-border);
+  color: var(--brand-accent-soft);
 }
 .controls button:hover:not(:disabled),
 .join:hover:not(:disabled) {
-  border-color: #e9a1b5;
+  border-color: var(--brand-accent);
 }
 .controls button:focus-visible,
 .join:focus-visible,
 .enableAudio:focus-visible {
-  outline: 2px solid #e9a1b5;
+  outline: 2px solid var(--brand-accent);
   outline-offset: 3px;
 }
 .controls button:disabled,
@@ -85,15 +85,15 @@
   cursor: not-allowed;
 }
 .controls .hangup {
-  background: #56303b;
-  border-color: #9c596a;
-  color: #ffd2da;
+  background: var(--brand-danger-surface);
+  border-color: var(--brand-danger-border);
+  color: var(--brand-danger);
 }
 .join {
   padding: 0 14px;
-  background: #e9a1b5;
-  color: #251922;
-  border-color: #e9a1b5;
+  background: var(--brand-accent);
+  color: var(--brand-accent-ink);
+  border-color: var(--brand-accent);
   font-weight: 600;
 }
 .tiles {
@@ -106,8 +106,8 @@
   aspect-ratio: 16 / 9;
   max-height: 200px;
   overflow: hidden;
-  background: #141116;
-  border: 1px solid #3c333e;
+  background: var(--brand-bg);
+  border: 1px solid var(--brand-border);
   border-radius: 10px;
   display: grid;
   place-items: center;
@@ -132,8 +132,8 @@
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: #493142;
-  color: #f8c7d4;
+  background: var(--brand-accent-surface);
+  color: var(--brand-accent-soft);
   font-size: 20px;
 }
 .tileLabel {
@@ -144,7 +144,7 @@
   gap: 8px;
   align-items: center;
   padding: 7px 10px;
-  color: #f7f1f1;
+  color: var(--brand-text);
   background: #100e12c9;
   font-size: 12px;
 }
@@ -161,7 +161,7 @@
   top: 8px;
   left: 8px;
   padding: 0 9px;
-  background: #493142;
+  background: var(--brand-accent-surface);
 }
 /* Visually hide previews, not media elements: call audio must keep playing. */
 .collapsed {
@@ -179,7 +179,7 @@
 }
 .error {
   font-size: 13px;
-  color: #ffd2da;
+  color: var(--brand-danger);
   line-height: 1.5;
 }
 @media (max-width: 440px) {

@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
 import { LuArrowRight, LuCheck, LuCopy, LuFilm, LuLogOut, LuSend, LuUpload } from 'react-icons/lu';
 import {
   api,
@@ -18,6 +17,9 @@ import styles from './party.module.css';
 import { CinemaPlayer } from './cinema-player';
 import { Playlist } from './playlist';
 import { CallPanel } from './call-panel';
+import { BrandArtwork, BrandMark } from '../brand/brand-mark';
+import { EntryCard, EntryShell, EntrySubmit } from './entry-shell';
+import entryStyles from './entry.module.css';
 
 export function WatchRoom({ id }: { id: string }) {
   const router = useRouter();
@@ -489,48 +491,57 @@ export function WatchRoom({ id }: { id: string }) {
 
   if (booting)
     return (
-      <main className={styles.landing}>
-        <p role="status">Opening your cinema…</p>
-      </main>
+      <EntryShell>
+        <div className={entryStyles.loading}>
+          <BrandArtwork />
+          <p role="status">Opening your cinema…</p>
+        </div>
+      </EntryShell>
     );
   if (!snapshot)
     return (
-      <main className={styles.landing}>
-        <Link href="/" className={styles.brand}>
-          <span className={styles.logo}>M</span> mahoura.
-        </Link>
-        <form
-          className={styles.createCard}
-          onSubmit={(event) => {
-            void join(event);
-          }}
-        >
-          <span className={styles.eyebrow}>YOU ARE INVITED</span>
-          <h2>Join the movie night.</h2>
-          {invite ? (
-            <>
-              <label htmlFor="guest-name">Your name</label>
-              <input
-                id="guest-name"
-                maxLength={40}
-                required
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-              />
-              <button className={styles.primary} disabled={busy || !name.trim()}>
-                Join private room <LuArrowRight aria-hidden="true" />
-              </button>
-            </>
-          ) : (
-            <p>A valid invitation is required. Ask the host for a new link.</p>
-          )}
-          {error && (
-            <p className={styles.error} role="alert">
-              {error}
-            </p>
-          )}
-        </form>
-      </main>
+      <EntryShell>
+        <section className={entryStyles.join} aria-labelledby="join-title">
+          <EntryCard>
+            <form
+              className={entryStyles.form}
+              onSubmit={(event) => {
+                void join(event);
+              }}
+            >
+              <BrandArtwork />
+              <span className={entryStyles.eyebrow}>You are invited</span>
+              <h1 id="join-title">Join the movie night.</h1>
+              {invite ? (
+                <>
+                  <p>Your favorite person is waiting. Make yourself at home.</p>
+                  <label htmlFor="guest-name">Your name</label>
+                  <input
+                    id="guest-name"
+                    autoComplete="nickname"
+                    maxLength={40}
+                    required
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                  <EntrySubmit disabled={busy || !name.trim()}>
+                    {busy ? 'Joining…' : 'Join private room'}
+                    <LuArrowRight aria-hidden="true" />
+                  </EntrySubmit>
+                </>
+              ) : (
+                <p>A valid invitation is required. Ask the host for a new link.</p>
+              )}
+              {error && (
+                <p className={entryStyles.error} role="alert">
+                  {error}
+                </p>
+              )}
+              <small>Private by invitation · Only two people per room</small>
+            </form>
+          </EntryCard>
+        </section>
+      </EntryShell>
     );
   const host = snapshot.role === 'host';
   const ready = !!snapshot.video?.ready;
@@ -554,9 +565,7 @@ export function WatchRoom({ id }: { id: string }) {
   return (
     <main className={styles.room}>
       <header className={styles.topbar}>
-        <Link href="/" className={styles.brand}>
-          <span className={styles.logo}>M</span> mahoura<span className={styles.accent}>.</span>
-        </Link>
+        <BrandMark />
         <div className={styles.status}>
           <i className={connected ? styles.online : styles.offline} />
           {connected ? 'Live room' : 'Reconnecting…'}
