@@ -1,0 +1,63 @@
+/* MaHoura is intentionally dark-first: the cinema stays comfortable at night. */
+:root {
+  color-scheme: dark;
+  --brand-bg: #100e12;
+  --brand-surface: #1b171e;
+  --brand-raised: #2a222d;
+  --brand-border: #403440;
+  --brand-input-border: #776270;
+  --brand-text: #f3ebe5;
+  --brand-muted: #bfb1bd;
+  --brand-accent: #f08eab;
+  --brand-accent-strong: #f91e60;
+  --brand-accent-ink: #27111c;
+  --brand-accent-surface: #49283b;
+  --brand-accent-soft: #ffc6d8;
+  --brand-champagne: #c9b298;
+  --brand-focus: #ffc6d8;
+  --brand-success: #80d5a5;
+  --brand-warning: #e6b577;
+  --brand-danger: #ffd2da;
+  --brand-danger-surface: #442b36;
+  --brand-danger-border: #a96b7e;
+  --brand-screen: #08080b;
+  --brand-radius-sm: 10px;
+  --brand-radius-md: 16px;
+  --brand-radius-lg: 24px;
+  --brand-shadow: 0 24px 80px rgb(0 0 0 / 28%);
+  --brand-transition: 180ms ease;
+
+  /* shadcn and Tailwind share the same semantic tokens as our CSS Modules. */
+  --background: var(--brand-bg);
+  --foreground: var(--brand-text);
+  --card: var(--brand-surface);
+  --card-foreground: var(--brand-text);
+  --popover: var(--brand-raised);
+  --popover-foreground: var(--brand-text);
+  --primary: var(--brand-accent);
+  --primary-foreground: var(--brand-accent-ink);
+  --secondary: var(--brand-raised);
+  --secondary-foreground: var(--brand-text);
+  --muted: var(--brand-raised);
+  --muted-foreground: var(--brand-muted);
+  --accent: var(--brand-accent-surface);
+  --accent-foreground: var(--brand-accent-soft);
+  --destructive: var(--brand-danger);
+  --border: var(--brand-border);
+  --input: var(--brand-input-border);
+  --ring: var(--brand-focus);
+  --chart-1: var(--brand-accent);
+  --chart-2: var(--brand-champagne);
+  --chart-3: var(--brand-success);
+  --chart-4: #b5a4df;
+  --chart-5: var(--brand-warning);
+  --radius: 0.75rem;
+  --sidebar: var(--brand-surface);
+  --sidebar-foreground: var(--brand-text);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+}
