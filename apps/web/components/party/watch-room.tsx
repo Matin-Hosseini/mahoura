@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { LuArrowRight, LuCheck, LuCopy, LuFilm, LuLogOut, LuSend, LuUpload } from 'react-icons/lu';
 import {
@@ -20,6 +20,9 @@ import { CallPanel } from './call-panel';
 import { BrandArtwork, BrandMark } from '../brand/brand-mark';
 import { EntryCard, EntryShell, EntrySubmit } from './entry-shell';
 import entryStyles from './entry.module.css';
+import { RoomViewControls } from './room-view-controls';
+import { initialRoomView, roomViewReducer } from './room-view';
+import { ShineBorder } from '../ui/shine-border';
 
 export function WatchRoom({ id }: { id: string }) {
   const router = useRouter();
@@ -37,7 +40,8 @@ export function WatchRoom({ id }: { id: string }) {
   const [blocked, setBlocked] = useState(false);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
-  const [theater, setTheater] = useState(false);
+  const [{ chatOpen, theater }, dispatchView] = useReducer(roomViewReducer, initialRoomView);
+  const showChat = chatOpen && !theater;
   const [autoNext, setAutoNext] = useState(true);
   const [queueUploading, setQueueUploading] = useState('');
   const [queueBusy, setQueueBusy] = useState(false);
@@ -214,8 +218,8 @@ export function WatchRoom({ id }: { id: string }) {
   const otherName = snapshot?.role === 'host' ? snapshot.guestName : snapshot?.hostName;
   useEffect(() => {
     const list = messages.current;
-    if (list && followChat.current) list.scrollTop = list.scrollHeight;
-  }, [lastChat, otherTyping]);
+    if (showChat && list && followChat.current) list.scrollTop = list.scrollHeight;
+  }, [lastChat, otherTyping, showChat]);
 
   async function join(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -566,8 +570,8 @@ export function WatchRoom({ id }: { id: string }) {
     <main className={styles.room}>
       <header className={styles.topbar}>
         <BrandMark />
-        <div className={styles.status}>
-          <i className={connected ? styles.online : styles.offline} />
+        <div className={styles.status} role="status">
+          <i className={connected ? styles.online : styles.offline} aria-hidden="true" />
           {connected ? 'Live room' : 'Reconnecting…'}
         </div>
         {host && (
@@ -590,6 +594,12 @@ export function WatchRoom({ id }: { id: string }) {
         </div>
         <div className={styles.roomActions}>
           <span className={styles.role}>{host ? 'Host' : 'Guest'} · Shared playback</span>
+          <RoomViewControls
+            chatVisible={showChat}
+            theater={theater}
+            onChat={() => dispatchView('toggle-chat')}
+            onTheater={() => dispatchView('toggle-focus')}
+          />
           {host && snapshot.invite && (
             <div className={styles.inviteCompact}>
               <input
@@ -618,8 +628,17 @@ export function WatchRoom({ id }: { id: string }) {
           {error}
         </p>
       )}
-      <div className={`${styles.roomGrid} ${theater ? styles.theater : ''}`}>
-        <section className={styles.cinema}>
+      {theater && (
+        <p className={styles.focusHint} role="status">
+          Cinema focus is on. Chat and playlist are tucked away; your call and device settings stay
+          unchanged. Use Cinema focus again to exit.
+          {queueUploading ? ` Uploading ${queueUploading}…` : ''}
+        </p>
+      )}
+      <div
+        className={`${styles.roomGrid} ${showChat ? '' : styles.wideCinema} ${theater ? styles.focusCinema : ''}`}
+      >
+        <section className={styles.cinema} aria-label="Cinema screen">
           {ready ? (
             <CinemaPlayer
               key={snapshot.video?.version}
@@ -650,7 +669,7 @@ export function WatchRoom({ id }: { id: string }) {
                   video.current.muted = silence;
                 }
               }}
-              onTheater={() => setTheater((value) => !value)}
+              onTheater={() => dispatchView('toggle-focus')}
               onNext={() => {
                 if (nextFilm) void queueAction('select', nextFilm.id);
               }}
@@ -660,6 +679,13 @@ export function WatchRoom({ id }: { id: string }) {
             </CinemaPlayer>
           ) : (
             <div className={styles.screen}>
+              {!snapshot.video && !uploading && (
+                <ShineBorder
+                  shineColor={['#9d174d', '#f08eab', '#c9b298']}
+                  duration={22}
+                  aria-hidden="true"
+                />
+              )}
               <div className={styles.empty}>
                 <LuFilm className={styles.screenIcon} aria-hidden="true" />
                 <h2>
@@ -760,9 +786,23 @@ export function WatchRoom({ id }: { id: string }) {
                 <span>Finished</span>
               )
             ) : (
-              <span>{snapshot.playback.playing ? 'Playing' : 'Paused'}</span>
+              <span>
+                {ready
+                  ? snapshot.playback.playing
+                    ? 'Playing'
+                    : 'Paused'
+                  : processing
+                    ? 'Preparing film'
+                    : failed
+                      ? 'Preparation failed'
+                      : snapshot.video
+                        ? 'Awaiting upload'
+                        : 'Waiting for a film'}
+              </span>
             )}
           </div>
+        </section>
+        <aside className={styles.sidebar} aria-label="Room companion">
           <CallPanel
             key={`${id}:${snapshot.role}`}
             path={path}
@@ -772,6 +812,93 @@ export function WatchRoom({ id }: { id: string }) {
             partnerJoined={!!snapshot.call?.[host ? 'guest' : 'host']}
             connected={connected}
           />
+          <section id="room-chat" className={styles.chat} hidden={!showChat} aria-label="Room chat">
+            <header>
+              <span className={styles.eyebrow}>JUST THE TWO OF YOU</span>
+              <h2>Room chat</h2>
+              <small>
+                {snapshot.guestName
+                  ? `${snapshot.hostName} · ${snapshot.guestName}`
+                  : 'Waiting for your guest'}
+              </small>
+            </header>
+            <div
+              ref={messages}
+              className={styles.messages}
+              role="log"
+              aria-live="polite"
+              onScroll={(event) => {
+                const list = event.currentTarget;
+                followChat.current = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+              }}
+            >
+              {snapshot.chat.length ? (
+                snapshot.chat.map((event) => (
+                  <article
+                    key={event.id}
+                    className={event.role === snapshot.role ? styles.mine : styles.theirs}
+                  >
+                    <small>{event.role === 'host' ? snapshot.hostName : snapshot.guestName}</small>
+                    <p>{event.content}</p>
+                  </article>
+                ))
+              ) : (
+                <p className={styles.muted}>Say something sweet. This space is just for you two.</p>
+              )}
+              {otherTyping && (
+                <div className={styles.typing} role="status" aria-live="polite">
+                  <span>{otherName} is typing…</span>
+                  <span className={styles.typingDots} aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                </div>
+              )}
+            </div>
+            <div className={styles.chatBottom}>
+              <div className={styles.reactions}>
+                {emojis.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    aria-label={`Send ${emoji} reaction`}
+                    disabled={!connected}
+                    onClick={() => {
+                      void send('reaction', emoji);
+                    }}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+              <form
+                className={styles.composer}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (message.trim()) void send('chat', message);
+                }}
+              >
+                <input
+                  aria-label="Chat message"
+                  placeholder="Write a message…"
+                  maxLength={500}
+                  value={message}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setMessage(value);
+                    updateTyping(value);
+                  }}
+                  onBlur={stopTyping}
+                />
+                <button className={styles.primary} disabled={!connected || !message.trim()}>
+                  <LuSend aria-hidden="true" /> Send
+                </button>
+              </form>
+            </div>
+          </section>
+        </aside>
+        <div className={styles.playlistSlot} hidden={theater}>
           <Playlist
             queue={queue}
             host={host}
@@ -789,92 +916,7 @@ export function WatchRoom({ id }: { id: string }) {
               void queueAction(action, id, direction);
             }}
           />
-        </section>
-        <aside className={styles.chat}>
-          <header>
-            <span className={styles.eyebrow}>TOGETHER IN THE MOMENT</span>
-            <h2>Room chat</h2>
-            <small>
-              {snapshot.guestName
-                ? `${snapshot.hostName} · ${snapshot.guestName}`
-                : 'Waiting for your guest'}
-            </small>
-          </header>
-          <div
-            ref={messages}
-            className={styles.messages}
-            role="log"
-            aria-live="polite"
-            onScroll={(event) => {
-              const list = event.currentTarget;
-              followChat.current = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
-            }}
-          >
-            {snapshot.chat.length ? (
-              snapshot.chat.map((event) => (
-                <article
-                  key={event.id}
-                  className={event.role === snapshot.role ? styles.mine : styles.theirs}
-                >
-                  <small>{event.role === 'host' ? snapshot.hostName : snapshot.guestName}</small>
-                  <p>{event.content}</p>
-                </article>
-              ))
-            ) : (
-              <p className={styles.muted}>Say something sweet. This space is just for you two.</p>
-            )}
-            {otherTyping && (
-              <div className={styles.typing} role="status" aria-live="polite">
-                <span>{otherName} is typing…</span>
-                <span className={styles.typingDots} aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                </span>
-              </div>
-            )}
-          </div>
-          <div className={styles.chatBottom}>
-            <div className={styles.reactions}>
-              {emojis.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  aria-label={`Send ${emoji} reaction`}
-                  disabled={!connected}
-                  onClick={() => {
-                    void send('reaction', emoji);
-                  }}
-                >
-                  {emoji}
-                </button>
-              ))}
-            </div>
-            <form
-              className={styles.composer}
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (message.trim()) void send('chat', message);
-              }}
-            >
-              <input
-                aria-label="Chat message"
-                placeholder="Write a message…"
-                maxLength={500}
-                value={message}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setMessage(value);
-                  updateTyping(value);
-                }}
-                onBlur={stopTyping}
-              />
-              <button className={styles.primary} disabled={!connected || !message.trim()}>
-                <LuSend aria-hidden="true" /> Send
-              </button>
-            </form>
-          </div>
-        </aside>
+        </div>
       </div>
       <footer className={styles.footer}>
         Private by invitation · Room expires {new Date(snapshot.expiresAt).toLocaleString()} · Use

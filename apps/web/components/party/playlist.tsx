@@ -1,4 +1,12 @@
-import { LuChevronDown, LuChevronUp, LuList, LuPlay, LuPlus, LuTrash2 } from 'react-icons/lu';
+import {
+  LuChevronDown,
+  LuChevronUp,
+  LuFilm,
+  LuList,
+  LuPlay,
+  LuPlus,
+  LuTrash2,
+} from 'react-icons/lu';
 import type { Snapshot } from './protocol';
 import styles from './party.module.css';
 
@@ -73,17 +81,23 @@ export function Playlist({
         </p>
       )}
       {queue.length === 0 ? (
-        <p className={styles.muted}>
-          Make the night a little longer.{' '}
-          {host ? 'Add more films to your queue.' : 'Your next films will appear here.'}
-        </p>
+        <div className={styles.queueEmpty}>
+          <LuFilm aria-hidden="true" />
+          <p className={styles.muted}>
+            Make the night a little longer.{' '}
+            {host ? 'Add more films to your queue.' : 'Your next films will appear here.'}
+          </p>
+        </div>
       ) : (
         <ol className={styles.queueList}>
           {queue.map((film, index) => {
             const complete = film.uploaded === film.size;
             return (
               <li key={film.id} className={styles.queueItem}>
-                <span className={styles.queueNumber}>{String(index + 1).padStart(2, '0')}</span>
+                <span className={styles.queueNumber} aria-hidden="true">
+                  <LuFilm />
+                  {String(index + 1).padStart(2, '0')}
+                </span>
                 <div className={styles.queueName}>
                   <strong title={film.name}>{film.name}</strong>
                   <small>
