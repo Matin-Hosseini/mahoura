@@ -18,7 +18,6 @@ function setup(host = true, playing = false, blocked = false) {
   const onVolume = vi.fn();
   const onUnlock = vi.fn();
   const onNext = vi.fn();
-  const onTheater = vi.fn();
   render(
     <CinemaPlayer
       video={video}
@@ -30,13 +29,11 @@ function setup(host = true, playing = false, blocked = false) {
       blocked={blocked}
       volume={0.75}
       muted={false}
-      theater={false}
       canNext
       onControl={onControl}
       onVolume={onVolume}
       onUnlock={onUnlock}
       onNext={onNext}
-      onTheater={onTheater}
       onSync={vi.fn()}
       onError={vi.fn()}
     />,
@@ -46,12 +43,12 @@ function setup(host = true, playing = false, blocked = false) {
   Object.defineProperty(element, 'duration', { configurable: true, value: 120 });
   element.currentTime = 20;
   fireEvent.loadedMetadata(element);
-  return { onControl, onVolume, onUnlock, onNext, onTheater, element };
+  return { onControl, onVolume, onUnlock, onNext, element };
 }
 
 describe('CinemaPlayer', () => {
   it('sends host playback, seek and skip commands to the room', () => {
-    const { onControl, onNext, onTheater } = setup();
+    const { onControl, onNext } = setup();
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     expect(onControl).toHaveBeenLastCalledWith(true, undefined);
     fireEvent.click(screen.getByRole('button', { name: 'Forward 10 seconds' }));
@@ -64,8 +61,6 @@ describe('CinemaPlayer', () => {
     expect(onControl).toHaveBeenLastCalledWith(false, 55);
     fireEvent.click(screen.getByRole('button', { name: 'Next film' }));
     expect(onNext).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Theater mode' }));
-    expect(onTheater).toHaveBeenCalledOnce();
   });
 
   it('lets the guest play, seek, jump and select the next film', () => {

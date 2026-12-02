@@ -18,7 +18,6 @@ import {
   LuVolumeX,
   LuRotateCcw,
   LuRotateCw,
-  LuRectangleHorizontal,
   LuSkipForward,
   LuSparkles,
   LuSettings,
@@ -40,13 +39,11 @@ type Props = {
   blocked: boolean;
   volume: number;
   muted: boolean;
-  theater: boolean;
   canNext: boolean;
   onControl: (playing: boolean, at?: number, completed?: boolean) => void;
   onUnlock: () => void;
   onSync: () => void;
   onVolume: (volume: number, muted: boolean) => void;
-  onTheater: () => void;
   onNext: () => void;
   onError: (message: string) => void;
   children?: ReactNode;
@@ -67,13 +64,11 @@ export function CinemaPlayer({
   blocked,
   volume,
   muted,
-  theater,
   canNext,
   onControl,
   onUnlock,
   onSync,
   onVolume,
-  onTheater,
   onNext,
   onError,
   children,
@@ -206,9 +201,10 @@ export function CinemaPlayer({
     try {
       if (document.fullscreenElement === frame.current) await document.exitFullscreen();
       else if (frame.current?.requestFullscreen) await frame.current.requestFullscreen();
-      else onError('Fullscreen is unavailable on this device. Try theater mode.');
+      else
+        onError('Fullscreen is unavailable on this device. Use your browser fullscreen instead.');
     } catch {
-      onError('Fullscreen is unavailable on this device. Try theater mode.');
+      onError('Fullscreen is unavailable on this device. Use your browser fullscreen instead.');
     }
   }
   function keyboard(event: KeyboardEvent<HTMLDivElement>) {
@@ -222,14 +218,13 @@ export function CinemaPlayer({
     if (event.target !== event.currentTarget && !(event.target instanceof HTMLVideoElement)) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const key = event.key.toLowerCase();
-    if (![' ', 'k', 'arrowleft', 'arrowright', 'm', 'f', 't', 'c'].includes(key)) return;
+    if (![' ', 'k', 'arrowleft', 'arrowright', 'm', 'f', 'c'].includes(key)) return;
     event.preventDefault();
     if (key === ' ' || key === 'k') toggle();
     else if (key === 'arrowleft') jump(-skip);
     else if (key === 'arrowright') jump(skip);
     else if (key === 'm') onVolume(volume || 1, !(muted || volume === 0));
     else if (key === 'f') void toggleFullscreen();
-    else if (key === 't') onTheater();
     else if (key === 'c') toggleSubtitles();
     reveal();
   }
@@ -454,15 +449,6 @@ export function CinemaPlayer({
                 onClick={() => setAmbient(!ambient)}
               >
                 <LuSparkles aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                aria-label="Theater mode"
-                aria-pressed={theater}
-                title="Theater mode (T)"
-                onClick={onTheater}
-              >
-                <LuRectangleHorizontal aria-hidden="true" />
               </button>
               <button
                 type="button"
