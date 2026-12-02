@@ -814,3 +814,214 @@
     height: 40px;
   }
 }
+
+/* Phase 2 redesign: lighter surfaces, less boxed composition, mobile-first quick actions. */
+.room {
+  background:
+    radial-gradient(circle at 10% 0%, rgb(249 30 96 / 0.12), transparent 28%),
+    radial-gradient(circle at 100% 0%, rgb(201 178 152 / 0.1), transparent 26%),
+    linear-gradient(180deg, #0f0d12 0%, #100e12 54%, #0c0a0f 100%);
+  padding-bottom: 96px;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  max-width: 1500px;
+  margin-bottom: 24px;
+  padding: 12px 0 16px;
+  background: linear-gradient(180deg, rgb(16 14 18 / 0.96), rgb(16 14 18 / 0.72), transparent);
+  backdrop-filter: blur(18px);
+}
+.roomTitle {
+  align-items: start;
+  gap: 18px;
+}
+.roomTitle > div:first-child {
+  display: grid;
+  gap: 10px;
+}
+.roomTitle h1 {
+  max-width: 16ch;
+}
+.roomActions {
+  justify-content: flex-end;
+  gap: 10px;
+}
+.role {
+  background: rgb(255 255 255 / 0.04);
+  border-color: rgb(255 255 255 / 0.06);
+  border-radius: 999px;
+}
+.inviteCompact {
+  padding: 6px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.04);
+  border: 1px solid rgb(255 255 255 / 0.06);
+}
+.room .inviteCompact input {
+  width: min(240px, 44vw);
+  background: transparent;
+  border-color: transparent;
+}
+.roomGrid {
+  grid-template-columns: minmax(0, 1.55fr) minmax(320px, 0.95fr);
+  grid-template-areas:
+    'screen companion'
+    'queue companion';
+  gap: 20px;
+}
+.cinema,
+.sidebar,
+.playlistSlot {
+  min-width: 0;
+}
+.screen {
+  border-radius: 28px;
+  border: 1px solid rgb(255 255 255 / 0.06);
+  box-shadow: var(--brand-shadow);
+  background:
+    radial-gradient(circle at top, rgb(240 142 171 / 0.1), transparent 30%),
+    linear-gradient(180deg, #0b0910, #09080d 68%);
+}
+.filmInfo,
+.chat,
+.playlist {
+  border-radius: 28px;
+  border: 1px solid rgb(255 255 255 / 0.05);
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0.02)),
+    color-mix(in srgb, var(--brand-surface) 92%, var(--brand-bg));
+  box-shadow: var(--brand-shadow);
+}
+.filmInfo {
+  padding: 18px 20px;
+}
+.chat,
+.playlist {
+  padding: 18px;
+}
+.sidebar {
+  gap: 18px;
+}
+.messages {
+  padding-right: 2px;
+}
+.mine,
+.theirs {
+  border-radius: 18px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.12);
+}
+.chatBottom {
+  border-top-color: rgb(255 255 255 / 0.06);
+}
+.playlistHeader {
+  align-items: flex-start;
+}
+.queueItem {
+  padding: 12px;
+  border-radius: 18px;
+  background: rgb(255 255 255 / 0.03);
+  border-color: rgb(255 255 255 / 0.05);
+}
+.queueNumber {
+  border-radius: 14px;
+}
+.primary,
+.secondary,
+.reactions button,
+.queueActions button {
+  position: relative;
+  overflow: hidden;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+}
+.bottomToolbar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 14;
+  display: none;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 10px;
+  max-width: 760px;
+  margin: 18px auto 0;
+  padding: 10px;
+  border-radius: 24px;
+  background: rgb(18 16 22 / 0.78);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 0.24);
+}
+.bottomAction {
+  min-height: 58px;
+  width: 100%;
+  gap: 6px;
+  border-radius: 18px !important;
+  border: 1px solid rgb(255 255 255 / 0.05) !important;
+  background: rgb(255 255 255 / 0.04) !important;
+  color: var(--brand-text) !important;
+  padding: 0 !important;
+}
+.bottomAction > div {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+}
+.bottomAction svg {
+  font-size: 18px;
+}
+.bottomAction span {
+  font-size: 11px;
+  font-weight: 650;
+}
+@media (min-width: 1000px) and (min-height: 900px) {
+  .roomGrid .sidebar {
+    position: sticky;
+    top: 82px;
+    max-height: calc(100dvh - 104px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding-right: 2px;
+  }
+}
+@media (max-width: 999px) {
+  .roomGrid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'screen' 'companion' 'queue';
+    gap: 16px;
+  }
+  .bottomToolbar {
+    display: grid;
+  }
+}
+@media (max-width: 640px) {
+  .room {
+    padding: 14px 14px 96px;
+  }
+  .topbar {
+    margin-bottom: 20px;
+  }
+  .roomTitle {
+    margin-bottom: 14px;
+  }
+  .roomActions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .inviteCompact {
+    width: 100%;
+    border-radius: 20px;
+  }
+  .room .inviteCompact input {
+    width: 100%;
+  }
+  .composer {
+    grid-template-columns: 1fr auto;
+  }
+  .bottomToolbar {
+    left: 0;
+    right: 0;
+    margin-inline: 0;
+    border-radius: 22px;
+  }
+}

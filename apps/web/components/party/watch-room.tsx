@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { LuArrowRight, LuCheck, LuCopy, LuFilm, LuLogOut, LuSend, LuUpload } from 'react-icons/lu';
 import {
@@ -20,8 +20,7 @@ import { CallPanel } from './call-panel';
 import { BrandArtwork, BrandMark } from '../brand/brand-mark';
 import { EntryCard, EntryShell, EntrySubmit } from './entry-shell';
 import entryStyles from './entry.module.css';
-import { RoomViewControls } from './room-view-controls';
-import { initialRoomView, roomViewReducer } from './room-view';
+import { BottomToolbar, bottomToolbarIcons } from './bottom-toolbar';
 import { ShineBorder } from '../ui/shine-border';
 
 export function WatchRoom({ id }: { id: string }) {
@@ -40,8 +39,9 @@ export function WatchRoom({ id }: { id: string }) {
   const [blocked, setBlocked] = useState(false);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
-  const [{ chatOpen, theater }, dispatchView] = useReducer(roomViewReducer, initialRoomView);
-  const showChat = chatOpen && !theater;
+  const playerSection = useRef<HTMLElement>(null);
+  const playlistSection = useRef<HTMLDivElement>(null);
+  const chatSection = useRef<HTMLElement>(null);
   const [autoNext, setAutoNext] = useState(true);
   const [queueUploading, setQueueUploading] = useState('');
   const [queueBusy, setQueueBusy] = useState(false);
@@ -218,8 +218,8 @@ export function WatchRoom({ id }: { id: string }) {
   const otherName = snapshot?.role === 'host' ? snapshot.guestName : snapshot?.hostName;
   useEffect(() => {
     const list = messages.current;
-    if (showChat && list && followChat.current) list.scrollTop = list.scrollHeight;
-  }, [lastChat, otherTyping, showChat]);
+    if (list && followChat.current) list.scrollTop = list.scrollHeight;
+  }, [lastChat, otherTyping]);
 
   async function join(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -493,6 +493,10 @@ export function WatchRoom({ id }: { id: string }) {
     }
   }
 
+  function scrollTo(section: { current: HTMLElement | HTMLDivElement | null }) {
+    section.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
   if (booting)
     return (
       <EntryShell>
@@ -566,6 +570,26 @@ export function WatchRoom({ id }: { id: string }) {
       ))}
     </div>
   );
+  const toolbarItems = [
+    { label: 'Cinema', icon: bottomToolbarIcons.cinema, onClick: () => scrollTo(playerSection) },
+    {
+      label: 'Playlist',
+      icon: bottomToolbarIcons.playlist,
+      onClick: () => scrollTo(playlistSection),
+    },
+    { label: 'Chat', icon: bottomToolbarIcons.chat, onClick: () => scrollTo(chatSection) },
+    ...(host && snapshot.invite
+      ? [
+          {
+            label: copied ? 'Copied' : 'Invite',
+            icon: bottomToolbarIcons.invite,
+            onClick: () => {
+              void copyInvite();
+            },
+          },
+        ]
+      : []),
+  ];
   return (
     <main className={styles.room}>
       <header className={styles.topbar}>
@@ -594,12 +618,7 @@ export function WatchRoom({ id }: { id: string }) {
         </div>
         <div className={styles.roomActions}>
           <span className={styles.role}>{host ? 'Host' : 'Guest'} · Shared playback</span>
-          <RoomViewControls
-            chatVisible={showChat}
-            theater={theater}
-            onChat={() => dispatchView('toggle-chat')}
-            onTheater={() => dispatchView('toggle-focus')}
-          />
+          <span className={styles.role}>Voice & camera ready</span>
           {host && snapshot.invite && (
             <div className={styles.inviteCompact}>
               <input
@@ -628,17 +647,8 @@ export function WatchRoom({ id }: { id: string }) {
           {error}
         </p>
       )}
-      {theater && (
-        <p className={styles.focusHint} role="status">
-          Cinema focus is on. Chat and playlist are tucked away; your call and device settings stay
-          unchanged. Use Cinema focus again to exit.
-          {queueUploading ? ` Uploading ${queueUploading}…` : ''}
-        </p>
-      )}
-      <div
-        className={`${styles.roomGrid} ${showChat ? '' : styles.wideCinema} ${theater ? styles.focusCinema : ''}`}
-      >
-        <section className={styles.cinema} aria-label="Cinema screen">
+      <div className={styles.roomGrid}>
+        <section ref={playerSection} className={styles.cinema} aria-label="Cinema screen">
           {ready ? (
             <CinemaPlayer
               key={snapshot.video?.version}
@@ -651,7 +661,6 @@ export function WatchRoom({ id }: { id: string }) {
               blocked={blocked}
               volume={volume}
               muted={muted}
-              theater={theater}
               canNext={canNext}
               onControl={(playing, at, completed) => {
                 void control(playing, at, completed);
@@ -669,7 +678,6 @@ export function WatchRoom({ id }: { id: string }) {
                   video.current.muted = silence;
                 }
               }}
-              onTheater={() => dispatchView('toggle-focus')}
               onNext={() => {
                 if (nextFilm) void queueAction('select', nextFilm.id);
               }}
@@ -804,7 +812,7 @@ export function WatchRoom({ id }: { id: string }) {
         </section>
         <aside className={styles.sidebar} aria-label="Room companion">
           <CallPanel
-            key={`${id}:${snapshot.role}`}
+            key={`${id}:${snapshot.role}:${connected ? 'connected' : 'disconnected'}`}
             path={path}
             host={host}
             name={host ? snapshot.hostName : (snapshot.guestName ?? 'Guest')}
@@ -812,7 +820,7 @@ export function WatchRoom({ id }: { id: string }) {
             partnerJoined={!!snapshot.call?.[host ? 'guest' : 'host']}
             connected={connected}
           />
-          <section id="room-chat" className={styles.chat} hidden={!showChat} aria-label="Room chat">
+          <section ref={chatSection} id="room-chat" className={styles.chat} aria-label="Room chat">
             <header>
               <span className={styles.eyebrow}>JUST THE TWO OF YOU</span>
               <h2>Room chat</h2>
@@ -898,7 +906,7 @@ export function WatchRoom({ id }: { id: string }) {
             </div>
           </section>
         </aside>
-        <div className={styles.playlistSlot} hidden={theater}>
+        <div ref={playlistSection} className={styles.playlistSlot}>
           <Playlist
             queue={queue}
             host={host}
@@ -918,6 +926,7 @@ export function WatchRoom({ id }: { id: string }) {
           />
         </div>
       </div>
+      <BottomToolbar items={toolbarItems} />
       <footer className={styles.footer}>
         Private by invitation · Room expires {new Date(snapshot.expiresAt).toLocaleString()} · Use
         only media you have permission to share.
