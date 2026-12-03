@@ -124,6 +124,20 @@
   gap: 8px;
   flex: 0 0 auto;
 }
+.topbarActions > button > div:first-child {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.topbarActions > button > div:first-child > svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+}
 .primary,
 .secondary,
 .endRoom {
