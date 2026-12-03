@@ -61,7 +61,8 @@ export class CallClient {
   }
 
   start() {
-    this.update({ status: 'waiting' });
+    // Let the first async signaling response publish the initial status. This
+    // keeps CallPanel effects from triggering a synchronous React state update.
     void this.poll();
   }
 
