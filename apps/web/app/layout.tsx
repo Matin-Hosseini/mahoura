@@ -17,7 +17,7 @@ export const metadata: Metadata = {
   description: 'A private cinema for two. Watch, talk and share a movie night together.',
 };
 
-export const viewport: Viewport = { themeColor: '#100e12', colorScheme: 'dark' };
+export const viewport: Viewport = { themeColor: '#161215', colorScheme: 'dark' };
 
 export default function RootLayout({
   children,

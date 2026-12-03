@@ -4,6 +4,7 @@
   gap: 9px;
   width: fit-content;
   color: var(--brand-text);
+  font-family: var(--font-cinema-display);
   font-size: 23px;
   font-weight: 720;
   letter-spacing: -0.055em;

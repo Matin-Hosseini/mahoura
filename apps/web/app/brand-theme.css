@@ -1,33 +1,58 @@
-/* MaHoura is intentionally dark-first: the cinema stays comfortable at night. */
+/* MaHoura — Velvet Crimson Cinema design tokens. */
 :root {
   color-scheme: dark;
-  --brand-bg: #100e12;
-  --brand-surface: #1b171e;
-  --brand-raised: #2a222d;
-  --brand-border: #403440;
-  --brand-input-border: #776270;
-  --brand-text: #f3ebe5;
-  --brand-muted: #bfb1bd;
-  --brand-accent: #f08eab;
-  --brand-accent-strong: #f91e60;
-  --brand-accent-ink: #27111c;
-  --brand-accent-surface: #49283b;
-  --brand-accent-soft: #ffc6d8;
-  --brand-champagne: #c9b298;
-  --brand-focus: #ffc6d8;
-  --brand-success: #80d5a5;
-  --brand-warning: #e6b577;
-  --brand-danger: #ffd2da;
-  --brand-danger-surface: #442b36;
-  --brand-danger-border: #a96b7e;
-  --brand-screen: #08080b;
-  --brand-radius-sm: 10px;
-  --brand-radius-md: 16px;
-  --brand-radius-lg: 24px;
-  --brand-shadow: 0 24px 80px rgb(0 0 0 / 28%);
-  --brand-transition: 180ms ease;
 
-  /* shadcn and Tailwind share the same semantic tokens as our CSS Modules. */
+  /* Core surfaces: recessed screen → room canvas → raised controls. */
+  --brand-bg: #161215;
+  --brand-screen: #110d10;
+  --brand-surface: #1f1a1d;
+  --brand-surface-container: #231e21;
+  --brand-raised: #2d292c;
+  --brand-surface-bright: #3d383b;
+  --brand-surface-highest: #383337;
+
+  /* Stitch typography, with locally hosted Geist fallbacks. */
+  --font-cinema-display: 'Outfit', var(--font-geist-sans), sans-serif;
+  --font-cinema-body: 'Hanken Grotesk', var(--font-geist-sans), sans-serif;
+  --font-cinema-mono: 'Reddit Mono', var(--font-geist-mono), monospace;
+
+  /* Typography and quiet structural contrast. */
+  --brand-text: #eae0e4;
+  --brand-muted: #e5bdbe;
+  --brand-border: #5c3f40;
+  --brand-outline: #ac8889;
+  --brand-input-border: #ac8889;
+
+  /* Rose is the brand voice; crimson is reserved for primary actions. */
+  --brand-accent: #ffb3b6;
+  --brand-accent-ink: #68001a;
+  --brand-accent-strong: #e11d48;
+  --brand-on-accent-strong: #fffaf9;
+  --brand-accent-surface: #8b1f30;
+  --brand-accent-soft: #ff9da3;
+  --brand-secondary-container: #8b1f30;
+
+  /* Projector amber and status colors. */
+  --brand-tertiary: #ffb95f;
+  --brand-tertiary-ink: #472a00;
+  --brand-tertiary-container: #a36700;
+  --brand-champagne: #ffb95f;
+  --brand-success: #34d399;
+  --brand-warning: #ffb95f;
+  --brand-danger: #ffb4ab;
+  --brand-danger-surface: #93000a;
+  --brand-danger-border: #ffb4ab;
+  --brand-focus: #ffb3b6;
+
+  /* Soft depth; avoid stacked card shadows. */
+  --brand-radius-sm: 6px;
+  --brand-radius-md: 12px;
+  --brand-radius-lg: 16px;
+  --brand-radius-xl: 20px;
+  --brand-shadow: 0 16px 48px rgb(0 0 0 / 18%);
+  --brand-transition: 120ms ease-out;
+
+  /* Existing UI primitives inherit the same cinema palette. */
   --background: var(--brand-bg);
   --foreground: var(--brand-text);
   --card: var(--brand-surface);
@@ -46,8 +71,8 @@
   --border: var(--brand-border);
   --input: var(--brand-input-border);
   --ring: var(--brand-focus);
-  --chart-1: var(--brand-accent);
-  --chart-2: var(--brand-champagne);
+  --chart-1: var(--brand-accent-strong);
+  --chart-2: var(--brand-tertiary);
   --chart-3: var(--brand-success);
   --chart-4: #b5a4df;
   --chart-5: var(--brand-warning);

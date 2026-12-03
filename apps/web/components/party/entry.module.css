@@ -5,8 +5,8 @@
   padding: clamp(20px, 4vw, 56px);
   gap: clamp(30px, 5vh, 68px);
   background:
-    radial-gradient(ellipse at 82% 24%, #51223855, transparent 47%),
-    radial-gradient(ellipse at 0% 100%, #46203642, transparent 46%), var(--brand-bg);
+    radial-gradient(ellipse at 82% 24%, #5c3f4038, transparent 47%),
+    radial-gradient(ellipse at 0% 100%, #8b1f3030, transparent 46%), var(--brand-bg);
   color: var(--brand-text);
 }
 .header,
@@ -69,6 +69,7 @@
   text-transform: uppercase;
 }
 .intro h1 {
+  font-family: var(--font-cinema-display);
   font-size: clamp(40px, 5.8vw, 84px);
   line-height: 1.04;
   font-weight: 650;
@@ -108,7 +109,7 @@
 .card {
   position: relative;
   isolation: isolate;
-  background: linear-gradient(160deg, #261c28, var(--brand-surface) 70%);
+  background: linear-gradient(160deg, #2d292c, var(--brand-surface) 70%);
   border: 1px solid var(--brand-border);
   border-radius: var(--brand-radius-lg);
   box-shadow: var(--brand-shadow);
@@ -125,6 +126,7 @@
 }
 .form h1,
 .form h2 {
+  font-family: var(--font-cinema-display);
   font-size: clamp(25px, 3vw, 34px);
   line-height: 1.15;
   font-weight: 650;
@@ -166,7 +168,7 @@
   width: 100%;
   min-height: 50px;
   gap: 8px;
-  color: var(--brand-accent-ink);
+  color: var(--brand-on-accent-strong);
   font-size: 15px;
   font-weight: 650;
   white-space: normal;

@@ -29,7 +29,7 @@ export function EntryCard({ children }: { children: ReactNode }) {
   return (
     <div className={styles.card}>
       <ShineBorder
-        shineColor={['#9d174d', '#f08eab', '#c9b298']}
+        shineColor={['#E11D48', '#FFB3B6', '#FFB95F']}
         duration={18}
         aria-hidden="true"
       />
@@ -43,8 +43,8 @@ export function EntrySubmit({ children, disabled }: { children: ReactNode; disab
     <ShimmerButton
       type="submit"
       className={styles.submit}
-      background="var(--brand-accent)"
-      shimmerColor="#ffe5eb"
+      background="var(--brand-accent-strong)"
+      shimmerColor="#FFB3B6"
       shimmerDuration="8s"
       borderRadius="12px"
       disabled={disabled}

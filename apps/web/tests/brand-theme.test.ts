@@ -38,6 +38,10 @@ describe('MaHoura brand foundation', () => {
       expect(contrast(color('focus'), color(surface))).toBeGreaterThanOrEqual(3);
     }
     expect(contrast(color('accent'), color('accent-ink'))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(color('accent-strong'), color('on-accent-strong'))).toBeGreaterThanOrEqual(4.5);
+    expect(color('bg')).toBe('#161215');
+    expect(color('surface')).toBe('#1f1a1d');
+    expect(color('raised')).toBe('#2d292c');
     expect(values.get('--primary')).toBe('var(--brand-accent)');
   });
 

@@ -30,20 +30,29 @@ screen redesign.
 
 ## MaHoura brand and entry experience
 
-- `apps/web/app/brand-theme.css` is the dark-first semantic color source. Tailwind/shadcn theme
-  variables and the cinema, chat, queue and call CSS Modules use the same palette. Keep screen
-  blacks and translucent player overlays separate from decorative brand colors.
+- `apps/web/app/brand-theme.css` is the dark-first semantic color source. The room uses the
+  Velvet Crimson Cinema palette: `#161215` canvas, `#1F1A1D` lounge surface, `#2D292C` raised
+  controls, `#E11D48` primary actions, `#FFB3B6` rose text and `#FFB95F` projector-amber cues.
+  Text and focus colors are checked for contrast by `apps/web/tests/brand-theme.test.ts`.
+- Tailwind/shadcn theme variables and the cinema, chat, queue and call CSS Modules share those
+  semantic tokens. The screen uses the recessed `#110D10` surface; avoid pure-black panels,
+  heavy stacked card shadows and high-contrast borders around every component.
+- Outfit is used for display headings, Hanken Grotesk for interface copy and Reddit Mono for
+  playback timecodes, with the locally hosted Geist files as fallbacks. Display headings use tighter
+  tracking and a stronger weight; metadata remains compact and tabular playback values stay
+  readable at narrow widths.
 - `apps/web/public/logo.png` is the user-supplied original. The derived assets under `public/brand`
   retain its artwork and colors: a transparent 640px WebP lockup and a 256px PNG symbol. The
-  Next.js file-convention icons use the symbol (16/32/48/64px ICO and 180px Apple icon on the midnight background).
+  Next.js file-convention icons use the symbol (16/32/48/64px ICO and 180px Apple icon on the
+  midnight background).
 - `BrandMark` provides the shared accessible home link; `BrandArtwork` is decorative because the
   adjacent text already identifies the product. All artwork is local, with explicit image sizes.
 - `EntryShell`, `EntryCard` and `EntrySubmit` are reused for creation and invitations. Magic UI's
   Shine Border and Shimmer Button are used on entry surfaces; the empty screen also has a subtle
-  Shine Border. The active cinema stays quiet. Existing
-  reduced-motion CSS pauses the decorative loops.
+  Shine Border. The active cinema stays quiet. Existing reduced-motion CSS pauses decorative loops.
 - The room retains its upload, shared playback, call signaling and chat logic. The redesign changes
-  presentation rather than permissions, APIs, storage or session handling.
+  presentation rather than permissions, APIs, storage or session handling. Microphone and camera
+  permission is requested only when a participant explicitly enables that device.
 
 Test the entry flow at desktop and mobile widths using `apps/web/e2e/brand.spec.ts`. The brand
 unit tests also check local asset headers and contrast of the key semantic tokens. A logo derived
@@ -51,24 +60,26 @@ from a raster source is not an editable SVG; retain the original PNG for future 
 
 ## Cinema room layout
 
-The screen and queue occupy the main column; the companion column groups the call with chat.
-Below 1000px, the screen, companion and queue stack in that order. On larger, taller screens
-only the companion column sticks while scrolling. Chat messages have their own bounded scroll area.
+- The desktop room uses an asymmetric split: the cinema player and a unified Now Showing / Up Next
+  section occupy the wide main column; Live Lounge and Room Chat share a narrower companion rail.
+- The film shelf combines film details and queue actions in one restrained surface. Queue entries
+  are rows with quiet separators, not a stack of elevated cards. The companion rail uses tonal
+  layering and dividers rather than separate heavy card containers.
+- Live Lounge shows both participants from the beginning of the room. Microphone, camera and partner
+  audio controls remain available to both host and guest; no separate call-start step is required.
+  Device capture remains opt-in and happens only after the participant selects a mic or camera.
+- Below 1000px, the cinema and film shelf stack above the companion rail. A compact fixed bottom
+  toolbar provides Cinema, Playlist, Chat and (for the host) Invite shortcuts, with safe-area spacing
+  for mobile devices. The desktop layout does not show the bottom toolbar.
+- The chat message list has its own bounded scroll area. Room actions, queue operations, uploads,
+  chat, reactions and call signaling remain connected to their existing application logic.
+- Buttons use short tactile feedback and ripple treatment. Focus rings remain visible, and motion
+  is reduced when the operating system requests reduced motion.
 
-Hide chat widens the cinema without leaving the call. Cinema focus (also the player's Theater mode
-or T shortcut) hides chat and the playlist, while keeping the call controls available below the
-screen. On sufficiently tall desktop screens the focused player is also constrained by viewport
-height. The film, call and playlist stay mounted; local view changes send no playback or signaling
-commands. Reopening chat from focus exits focus mode. Focus mode never disables a camera or mic:
-use the explicit call controls to do so. Auto-next and ongoing uploads continue as usual.
-
-The empty screen uses a slow Magic UI Shine Border, which is not rendered once a film is uploaded.
-The active player retains its existing ambient effect and shared playback controls. The view state
-is local to the current page; a reload restores the default layout.
-
-Test view-state transitions with `pnpm --filter web test room-view` and use the watch-party and
-private-call Playwright scenarios to check that changing views preserves media elements, drafts,
-messages and the active call. These are browser scenarios, not covered by the API smoke test.
+Test the room layout at mobile widths with `apps/web/e2e/room-layout.spec.ts`. Use the watch-party
+and private-call Playwright scenarios to check that room navigation and responsive layout do not
+interrupt media elements, drafts, messages or the active call. These are browser scenarios, not
+covered by the API smoke test.
 
 ## Local player settings and subtitles
 
