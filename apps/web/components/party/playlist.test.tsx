@@ -37,9 +37,7 @@ describe('Playlist', () => {
     expect(onAction).toHaveBeenLastCalledWith('move', 'two', -1);
     fireEvent.click(screen.getByRole('button', { name: 'Remove second.mkv' }));
     expect(onAction).toHaveBeenLastCalledWith('remove', 'two');
-    fireEvent.click(
-      screen.getByRole('checkbox', { name: 'Automatically load the next ready film' }),
-    );
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Auto-play the next ready film' }));
     expect(onAutoNext).toHaveBeenCalledWith(false);
   });
 
