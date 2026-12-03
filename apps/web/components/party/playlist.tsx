@@ -41,7 +41,7 @@ export function Playlist({
     <section className={styles.playlist} aria-label="Playlist">
       <header className={styles.playlistHeader}>
         <div>
-          <span className={styles.eyebrow}>FOR THE REST OF THE NIGHT</span>
+          <span className={styles.eyebrow}>UP NEXT</span>
           <h2>
             <LuList aria-hidden="true" /> Up next <small>{queue.length}</small>
           </h2>
@@ -72,7 +72,7 @@ export function Playlist({
             checked={autoNext}
             onChange={(event) => onAutoNext(event.target.checked)}
           />{' '}
-          Automatically load the next ready film
+          Auto-play the next ready film
         </label>
       )}
       {queueUploading && (

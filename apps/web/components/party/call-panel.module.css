@@ -1,98 +1,100 @@
+/* The lounge sits in the companion rail without becoming another heavy card. */
 .panel {
-  position: relative;
   display: grid;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
-  padding: 18px;
-  border-radius: calc(var(--brand-radius-lg) + 2px);
-  border: 1px solid color-mix(in srgb, var(--brand-border) 76%, transparent);
-  background:
-    radial-gradient(
-      circle at top left,
-      color-mix(in srgb, var(--brand-accent) 15%, transparent),
-      transparent 36%
-    ),
-    linear-gradient(180deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0.02)),
-    color-mix(in srgb, var(--brand-surface) 88%, var(--brand-bg));
-  box-shadow: var(--brand-shadow);
-  overflow: clip;
+  padding: 0 0 18px;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--brand-border) 46%, transparent);
+  background: transparent;
 }
 .header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
+  gap: 10px;
 }
 .heading {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
 }
 .mark {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
-  flex-shrink: 0;
-  border-radius: 14px;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
   color: var(--brand-accent-soft);
-  background: color-mix(in srgb, var(--brand-accent-surface) 82%, black);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04);
+  background: color-mix(in srgb, var(--brand-accent-surface) 52%, transparent);
+  border-radius: 10px;
+}
+.mark svg {
+  font-size: 17px;
+}
+.heading > div {
+  min-width: 0;
 }
 .kicker {
-  display: inline-block;
-  margin-bottom: 6px;
+  display: block;
+  margin-bottom: 3px;
   color: var(--brand-accent);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.15em;
 }
 .heading h2 {
-  font-size: 18px;
+  color: var(--brand-text);
+  font-family: var(--font-cinema-display);
+  font-size: 15px;
   font-weight: 650;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.025em;
+  line-height: 1.3;
 }
-.heading p,
-.hint {
+.heading p {
+  margin-top: 3px;
   color: var(--brand-muted);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 11px;
+  line-height: 1.45;
 }
 .presence {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 999px;
-  background: rgb(255 255 255 / 0.05);
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 6px 9px;
   color: var(--brand-text);
+  background: color-mix(in srgb, var(--brand-raised) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand-border) 48%, transparent);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.presence svg {
+  color: var(--brand-success);
   font-size: 12px;
-  border: 1px solid rgb(255 255 255 / 0.06);
 }
 .tiles {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
 .tile {
   position: relative;
-  min-height: 168px;
-  aspect-ratio: 16 / 10;
-  overflow: hidden;
-  border-radius: 20px;
-  border: 1px solid rgb(255 255 255 / 0.06);
-  background:
-    radial-gradient(
-      circle at top,
-      color-mix(in srgb, var(--brand-accent) 12%, transparent),
-      transparent 44%
-    ),
-    linear-gradient(180deg, #261c25, #110e15 68%);
   display: grid;
   place-items: center;
+  min-width: 0;
+  min-height: 112px;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
   isolation: isolate;
+  background:
+    radial-gradient(circle at 50% 30%, rgb(225 29 72 / 0.1), transparent 58%), var(--brand-screen);
+  border: 1px solid color-mix(in srgb, var(--brand-border) 42%, transparent);
+  border-radius: 12px;
 }
 .video {
   position: absolute;
@@ -112,21 +114,22 @@
   z-index: 1;
   display: grid;
   place-items: center;
-  width: 58px;
-  height: 58px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--brand-accent-surface) 88%, black);
+  width: 46px;
+  height: 46px;
   color: var(--brand-accent-soft);
-  font-size: 24px;
-  box-shadow: 0 12px 40px rgb(0 0 0 / 0.35);
+  background: color-mix(in srgb, var(--brand-accent-surface) 58%, var(--brand-screen));
+  border: 1px solid color-mix(in srgb, var(--brand-accent-soft) 18%, transparent);
+  border-radius: 50%;
+  font-size: 19px;
+  font-weight: 650;
 }
 .tileGlow {
   position: absolute;
-  inset: auto 16px 52px;
-  height: 42px;
-  border-radius: 999px;
-  background: radial-gradient(circle, rgb(240 142 171 / 0.28), transparent 68%);
-  filter: blur(16px);
+  inset: auto 10px 38px;
+  height: 30px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(225 29 72 / 0.22), transparent 70%);
+  filter: blur(12px);
   pointer-events: none;
 }
 .tileLabel {
@@ -134,16 +137,16 @@
   inset: auto 0 0;
   z-index: 1;
   display: flex;
-  align-items: end;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  background: linear-gradient(180deg, transparent, rgb(8 8 11 / 0.88));
+  gap: 6px;
+  padding: 8px;
+  background: linear-gradient(180deg, transparent, rgb(17 13 16 / 0.92));
 }
-.tileLabel div {
-  min-width: 0;
+.tileLabel > div {
   display: grid;
-  gap: 3px;
+  gap: 2px;
+  min-width: 0;
 }
 .tileLabel strong,
 .tileLabel small {
@@ -153,109 +156,143 @@
   white-space: nowrap;
 }
 .tileLabel strong {
-  font-size: 13px;
+  color: #fffaf9;
+  font-size: 10px;
+  font-weight: 650;
 }
 .tileLabel small {
-  color: var(--brand-muted);
-  font-size: 11px;
+  color: #e5bdbe;
+  font-size: 9px;
 }
 .indicators {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 16px;
-  color: var(--brand-text);
+  gap: 5px;
+  flex: 0 0 auto;
+  color: #fffaf9;
+  font-size: 12px;
+}
+.indicators svg[aria-label='Microphone on'] {
+  color: var(--brand-success);
+}
+.indicators svg[aria-label='Microphone off'] {
+  color: var(--brand-danger);
+}
+.indicators svg[aria-label='Camera off'] {
+  color: var(--brand-danger);
 }
 .audioHint {
   position: absolute;
-  top: 10px;
-  left: 10px;
   z-index: 2;
-  padding: 6px 10px;
-  border-radius: 999px;
-  background: rgb(8 8 11 / 0.7);
-  font-size: 10px;
-}
-.quickStats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.statChip {
-  padding: 7px 10px;
-  border-radius: 999px;
-  background: rgb(255 255 255 / 0.05);
-  border: 1px solid rgb(255 255 255 / 0.05);
-  color: var(--brand-muted);
-  font-size: 11px;
+  top: 7px;
+  left: 7px;
+  max-width: calc(100% - 14px);
+  padding: 6px 8px;
+  color: var(--brand-text);
+  background: rgb(17 13 16 / 0.9);
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 9px;
+  line-height: 1.35;
+  cursor: pointer;
 }
 .toolbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
 }
 .controlButton {
-  min-height: 48px;
-  padding: 0 16px !important;
-  gap: 10px;
-  border-radius: 999px !important;
-  border: 1px solid rgb(255 255 255 / 0.08) !important;
-  background: color-mix(in srgb, var(--brand-raised) 86%, black) !important;
+  position: relative;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 7px 8px !important;
+  overflow: hidden;
   color: var(--brand-text) !important;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+  background: var(--brand-raised) !important;
+  border: 1px solid color-mix(in srgb, var(--brand-border) 52%, transparent) !important;
+  border-radius: 10px !important;
+  transition:
+    background-color 120ms ease-out,
+    border-color 120ms ease-out,
+    transform 120ms ease-out;
 }
 .controlButton > div {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
 }
 .controlButton svg {
-  font-size: 18px;
+  flex: 0 0 auto;
+  font-size: 15px;
 }
 .controlButton span {
-  font-size: 13px;
+  overflow: hidden;
+  font-size: 10px;
   font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.controlButton:hover:not(:disabled) {
+  background: var(--brand-surface-bright) !important;
+}
+.controlButton:active:not(:disabled) {
+  transform: scale(0.97);
 }
 .active {
-  background: linear-gradient(180deg, rgb(240 142 171 / 0.22), rgb(240 142 171 / 0.12)) !important;
   color: var(--brand-accent-soft) !important;
-  border-color: rgb(240 142 171 / 0.22) !important;
+  background: color-mix(in srgb, var(--brand-accent-surface) 42%, var(--brand-raised)) !important;
+  border-color: color-mix(in srgb, var(--brand-accent-soft) 24%, transparent) !important;
 }
 .warning {
-  background: linear-gradient(180deg, rgb(201 178 152 / 0.18), rgb(201 178 152 / 0.08)) !important;
-}
-.hint {
-  margin-top: -4px;
+  color: var(--brand-warning) !important;
+  background: color-mix(
+    in srgb,
+    var(--brand-tertiary-container) 32%,
+    var(--brand-raised)
+  ) !important;
 }
 .error {
-  font-size: 13px;
+  margin: 0;
   color: var(--brand-danger);
+  font-size: 11px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 640px) {
   .panel {
-    padding: 16px;
-  }
-  .tiles {
-    grid-template-columns: 1fr;
+    gap: 12px;
+    padding-bottom: 16px;
   }
   .tile {
-    min-height: 156px;
+    min-height: 120px;
   }
-  .toolbar {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 360px) {
+  .header {
+    flex-wrap: wrap;
+  }
+  .presence {
+    margin-left: 44px;
   }
   .controlButton {
-    min-height: 54px;
-    width: 100%;
+    flex-direction: column;
+    gap: 3px;
+    min-height: 48px;
   }
   .controlButton > div {
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
   }
-  .controlButton span {
-    font-size: 11px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .controlButton {
+    transition: none;
   }
 }

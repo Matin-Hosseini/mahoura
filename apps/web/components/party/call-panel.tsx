@@ -91,9 +91,20 @@ function MediaTile({
         </span>
       </div>
       {blocked && !local && (
-        <span className={styles.audioHint} role="status">
-          Tap once if your browser blocks remote playback.
-        </span>
+        <button
+          type="button"
+          className={styles.audioHint}
+          onClick={() => {
+            const element = video.current;
+            if (!element) return;
+            void element
+              .play()
+              .then(() => setBlocked(false))
+              .catch(() => setBlocked(true));
+          }}
+        >
+          Enable partner audio
+        </button>
       )}
     </article>
   );
@@ -137,13 +148,13 @@ export function CallPanel({ path, host, name, partner, partnerJoined, connected 
         : 'In the room';
   const roomStatus =
     !connected || activeView.error
-      ? 'Reconnecting room…'
+      ? 'Reconnecting to your private lounge…'
       : partnerJoined
-        ? 'Voice and camera are always ready here.'
-        : 'When your guest arrives, both of you can unmute or open camera instantly.';
+        ? 'You are both here. Say hello whenever you are ready.'
+        : 'Your partner will appear here when they join.';
 
   return (
-    <section className={styles.panel} aria-label="Shared voice and camera lounge">
+    <section className={styles.panel} aria-label="Live lounge">
       <header className={styles.header}>
         <div className={styles.heading}>
           <span className={styles.mark} aria-hidden="true">
@@ -178,18 +189,6 @@ export function CallPanel({ path, host, name, partner, partnerJoined, connected 
           muted={muted}
           status={partnerStatus}
         />
-      </div>
-
-      <div className={styles.quickStats}>
-        <span className={styles.statChip}>{activeView.mic ? 'Mic on' : 'Mic off'}</span>
-        <span className={styles.statChip}>{activeView.camera ? 'Camera on' : 'Camera off'}</span>
-        <span className={styles.statChip}>
-          {activeView.status === 'connected'
-            ? 'Connected'
-            : partnerJoined
-              ? 'Listening for your guest'
-              : 'Waiting for guest'}
-        </span>
       </div>
 
       <div className={styles.toolbar} role="group" aria-label="Voice and video controls">
@@ -237,10 +236,6 @@ export function CallPanel({ path, host, name, partner, partnerJoined, connected 
         </RippleButton>
       </div>
 
-      <p className={styles.hint}>
-        There is no separate call step anymore. As soon as both of you are in the room, you can turn
-        your microphone or camera on whenever you want.
-      </p>
       {activeView.error && (
         <p role="alert" className={styles.error}>
           {activeView.error}
