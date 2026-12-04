@@ -53,13 +53,23 @@ docker compose --env-file .env.dev -f compose.dev.yaml watch --no-up
 
 Open http://localhost:3000, enter your name and create a room. Send the invitation link to your guest. Neither person needs a password. Keep the application on localhost or a private network accessible only to the two participants.
 
-Production (separate stack, may run simultaneously):
+Production-mode build (separate images, containers, credentials and volumes; may run alongside development):
 
 ```powershell
-docker compose --env-file .env.prod -f compose.prod.yaml up --build -d --wait
+pnpm docker:prod:build
+pnpm docker:prod:up
+pnpm docker:prod:smoke
 ```
 
-See [Docker operations](docs/docker.md) for ports, smoke checks, persistence, secrets and deployment limitations.
+To share the production-mode app over the public internet without buying a domain or configuring router port forwarding, install and sign in to [Tailscale](https://tailscale.com/download), enable Funnel for your tailnet, then run:
+
+```powershell
+pnpm docker:prod:public
+```
+
+The command prints a public HTTPS `*.ts.net` URL. Open that URL yourself, create the room there, then send the room's **Copy invite** link to your guest. Your guest only needs a browser; they do not need Tailscale. This is a self-hosted test deployment, not a high-availability production service.
+
+See [Docker operations](docs/docker.md) for ports, smoke checks, Tailscale setup, persistence, secrets and deployment limitations.
 
 ## Optional host-only development
 
