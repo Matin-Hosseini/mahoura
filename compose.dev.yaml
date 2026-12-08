@@ -112,7 +112,8 @@ services:
     build:
       context: .
       target: api-development
-    command: ['pnpm', '--filter', 'api', 'dev']
+    # Compose Watch owns API restarts; avoid nesting Nest CLI's own --watch supervisor.
+    command: ['pnpm', '--filter', 'api', 'start']
     environment:
       NODE_ENV: development
       HOST: 0.0.0.0
@@ -131,6 +132,9 @@ services:
       PARTY_CALL_TURN_URL: ${PARTY_CALL_TURN_URL:-}
       PARTY_CALL_TURN_USERNAME: ${PARTY_CALL_TURN_USERNAME:-}
       PARTY_CALL_TURN_PASSWORD: ${PARTY_CALL_TURN_PASSWORD:-}
+      PARTY_CALL_TURN_SECRET: ${PARTY_CALL_TURN_SECRET:-}
+      PARTY_CALL_TURN_TTL_SECONDS: ${PARTY_CALL_TURN_TTL_SECONDS:-3600}
+      PARTY_CALL_ICE_TRANSPORT_POLICY: ${PARTY_CALL_ICE_TRANSPORT_POLICY:-all}
     ports:
       - '127.0.0.1:3001:3001'
     depends_on:
@@ -155,7 +159,7 @@ services:
 
     develop:
       watch:
-        - action: sync
+        - action: sync+restart
           path: ./apps/api/src
           target: /workspace/apps/api/src
           initial_sync: true

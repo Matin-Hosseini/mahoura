@@ -35,20 +35,31 @@ docs/
 Install Docker Desktop with Compose v2.32+ and start Docker Engine. Builds use the frozen lockfile. Generate local database and Redis credentials:
 
 ```powershell
-node scripts/init-docker-env.mjs
+pnpm docker:env
 ```
 
-Development (first build):
+Development (first build and start):
 
 ```powershell
-docker compose --env-file .env.dev -f compose.dev.yaml up --build -d --wait
+pnpm docker:dev:up
 ```
 
-Daily development with existing images (run Watch in a separate terminal):
+Daily development with automatic source synchronization (run in a separate terminal):
 
 ```powershell
-docker compose --env-file .env.dev -f compose.dev.yaml up -d --no-build --pull never --wait
-docker compose --env-file .env.dev -f compose.dev.yaml watch --no-up
+pnpm docker:dev:watch
+```
+
+Useful development operations:
+
+```powershell
+pnpm docker:dev:build   # rebuild images after dependency / Dockerfile changes
+pnpm docker:dev:up      # apply rebuilt images and start the stack
+pnpm docker:dev:logs    # follow web and API logs
+pnpm docker:dev:smoke   # container health / runtime smoke checks
+pnpm party:smoke dev    # authenticated room, upload, playback and signaling API flow
+pnpm party:smoke dev --mkv
+pnpm docker:dev:down    # stop containers; preserves database, Redis and media volumes
 ```
 
 Open http://localhost:3000, enter your name and create a room. Send the invitation link to your guest. Neither person needs a password. Keep the application on localhost or a private network accessible only to the two participants.

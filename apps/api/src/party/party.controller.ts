@@ -14,15 +14,8 @@ import {
   Res,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { CHUNK_BYTES, validId } from './party.protocol';
+import { CHUNK_BYTES, requiredVideoVersion, validId } from './party.protocol';
 import { PartyService } from './party.service';
-
-function videoVersion(value: unknown) {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'string' || !/^\d+$/.test(value))
-    throw new BadRequestException('Invalid video version.');
-  return Number(value);
-}
 
 const cookieName = (id: string) => `mahoura_room_${id}`;
 function credential(req: Request, id: string) {
@@ -124,11 +117,15 @@ export class PartyController {
     const timer = setInterval(() => {
       void refresh();
     }, 2000);
-    const lifetime = setTimeout(() => res.end(), 120_000);
+    // Keep the stream alive instead of forcing a reconnect every two minutes.
+    // Comment frames are ignored by EventSource but keep intermediaries awake.
+    const heartbeat = setInterval(() => {
+      if (!closed && !res.writableEnded && !res.writableNeedDrain) res.write(': keep-alive\n\n');
+    }, 15_000);
     res.once('close', () => {
       closed = true;
       clearInterval(timer);
-      clearTimeout(lifetime);
+      clearInterval(heartbeat);
       unsubscribe();
       stop();
     });
@@ -206,13 +203,9 @@ export class PartyController {
     @Query('v') version: string | undefined,
     @Req() req: Request,
   ) {
-    return this.party.upload(
-      id,
-      credential(req, id),
-      Number(offset),
-      await this.chunk(req, offset),
-      videoVersion(version),
-    );
+    const currentVersion = requiredVideoVersion(version);
+    const bytes = await this.chunk(req, offset);
+    return this.party.upload(id, credential(req, id), Number(offset), bytes, currentVersion);
   }
 
   @Get(':id/video')
@@ -222,7 +215,7 @@ export class PartyController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const media = await this.party.media(id, credential(req, id), videoVersion(version));
+    const media = await this.party.media(id, credential(req, id), requiredVideoVersion(version));
     res.set({
       'Content-Type': media.type,
       'X-Content-Type-Options': 'nosniff',

@@ -3,6 +3,7 @@ import {
   integer,
   inviteFor,
   playback,
+  requiredVideoVersion,
   text,
   token,
   validId,
@@ -35,5 +36,11 @@ describe('Party protocol', () => {
     expect(() => integer(1.5, 0, 10)).toThrow();
     expect(() => integer(-1, 0, 10)).toThrow();
     expect(integer(10, 0, 10)).toBe(10);
+  });
+  it('requires a safe, bounded video version for versioned media requests', () => {
+    expect(requiredVideoVersion('0')).toBe(0);
+    expect(requiredVideoVersion('2147483647')).toBe(2_147_483_647);
+    for (const value of [undefined, null, '', '-1', '1.5', '1x', '2147483648', '9007199254740992'])
+      expect(() => requiredVideoVersion(value)).toThrow('video version is required');
   });
 });

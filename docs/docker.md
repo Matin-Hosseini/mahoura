@@ -20,7 +20,7 @@ PostgreSQL 18 persists at `/var/lib/postgresql` (not the pre-18 `/var/lib/postgr
 Prerequisites: Docker Desktop running Linux containers, Compose v2.32 or newer, Node 24 for the local scripts, and network access to Docker Hub and npm. Check `docker compose version`. The initial patch introduces `pg`, `ioredis` and `@types/pg`; run `pnpm install --no-frozen-lockfile` once with the pinned pnpm version to resolve the new dependencies, and commit the regenerated `pnpm-lock.yaml` together with the API manifest. After that, use frozen installs.
 
 ```powershell
-node scripts/init-docker-env.mjs
+pnpm docker:env
 docker compose --env-file .env.dev -f compose.dev.yaml config --quiet
 docker compose --env-file .env.prod -f compose.prod.yaml config --quiet
 ```
@@ -31,20 +31,25 @@ Compose injects credentials as environment variables: Docker administrators can 
 
 ## Development
 
-For daily development, start from existing images without pulling or building, then start Watch in a separate terminal:
+For daily development, use the repository scripts. Start the stack in detached mode, then run Compose Watch in a second terminal:
 
 ```powershell
-docker compose --env-file .env.dev -f compose.dev.yaml up -d --no-build --pull never --wait
-docker compose --env-file .env.dev -f compose.dev.yaml watch --no-up
+pnpm docker:dev:up
+pnpm docker:dev:watch
 ```
 
-On the first run, or when images need to be refreshed, use `up --build -d --wait` instead of the first command. Compose Watch syncs explicitly selected source paths into the two separate application containers. Next.js HMR and NestJS watch execute on Linux; Windows `node_modules`, `.next`, `.turbo` and `dist` are neither mounted nor selected for sync. Dependency manifests and lockfile edits trigger a rebuild even with `watch --no-up`. Changes outside watched paths require a rebuild to reach the containers. Update the Dockerfile manifest COPY list and watch rebuild triggers when adding a workspace. Restart Watch after editing Compose rules; apply runtime configuration changes with `up` and rebuild when image contents change. Recreating a container from an old image discards its previously synced files; start Watch again to sync the configured paths.
+`docker:dev:up` builds and waits for healthy services. Compose Watch syncs explicitly selected source paths into the two separate application containers. Next.js HMR handles Web changes. For API source changes, Compose Watch uses `sync+restart` and the API runs a one-shot Nest start; this keeps a single API process and avoids overlapping Nest CLI and Compose restart watchers. Windows `node_modules`, `.next`, `.turbo` and `dist` are neither mounted nor selected for sync. Dependency manifests and lockfile edits trigger a rebuild. Changes outside watched paths require a rebuild to reach the containers. Update the Dockerfile manifest COPY list and watch rebuild triggers when adding a workspace. Restart Watch after editing Compose rules; apply runtime configuration changes with `pnpm docker:dev:up` and rebuild when image contents change. Recreating a container from an old image discards its previously synced files; start Watch again to sync the configured paths.
 
 To install a dependency, update the workspace manifest and lockfile together using the pinned pnpm version on the host, then let Watch rebuild. Do not modify a container's manifest as a substitute for committing the lockfile.
 
 ```powershell
-docker compose --env-file .env.dev -f compose.dev.yaml ps
-docker compose --env-file .env.dev -f compose.dev.yaml logs -f api web
+pnpm docker:dev:build
+pnpm docker:dev:up
+pnpm docker:dev:logs
+pnpm docker:dev:smoke
+pnpm party:smoke dev
+pnpm party:smoke dev --mkv
+pnpm docker:dev:down
 ```
 
 ## Production-mode build and run
@@ -124,7 +129,7 @@ Do not use `down -v` unless you intentionally want to delete the production data
 - The Funnel URL is publicly reachable by anyone who has it. Room contents still require the one-time room invitation, but the landing page itself is public and anyone who discovers the base URL can open it. Share only the room invite with the intended guest.
 - The host computer, Docker Desktop, production containers and Tailscale must remain running. Turning off Funnel or shutting down the host makes the link unavailable.
 - Funnel has non-configurable bandwidth limits. This is suitable for a private test, not a permanent public media-hosting service.
-- WebRTC media is peer-to-peer where NAT allows it. The API has a default STUN server; some restrictive networks may require a TURN service. If calls connect inconsistently, configure `PARTY_CALL_TURN_URL`, `PARTY_CALL_TURN_USERNAME` and `PARTY_CALL_TURN_PASSWORD` in `.env.prod`, then recreate the API container.
+- WebRTC media is peer-to-peer where NAT allows it. The API has a default STUN server; some restrictive networks may require a TURN service. Configure `PARTY_CALL_TURN_URL` and `PARTY_CALL_TURN_SECRET` for Coturn REST credentials (preferred), then recreate the API container. Static `PARTY_CALL_TURN_USERNAME` / `PARTY_CALL_TURN_PASSWORD` remain supported for compatibility. See [Watch party TURN setup](watch-party.md#private-voice-and-video-lounge).
 - A raw `http://<public-ip>:8080` link is deliberately not the recommended route: it is not a secure context for browser camera/microphone permissions. Direct-IP HTTPS would additionally require a publicly reachable address, router/firewall configuration and automated certificate issuance/renewal.
 
 Cloudflare Quick Tunnels are not used here because Cloudflare documents that they do not support Server-Sent Events, while this app uses SSE for room updates. Tailscale Funnel is used as the HTTPS reverse proxy instead.

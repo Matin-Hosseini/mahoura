@@ -29,6 +29,19 @@ export function integer(value: unknown, min: number, max: number): number {
   return value;
 }
 
+export function requiredVideoVersion(value: unknown): number {
+  if (
+    typeof value !== 'string' ||
+    !/^\d+$/.test(value) ||
+    !Number.isSafeInteger(Number(value)) ||
+    Number(value) < 0 ||
+    Number(value) > 2_147_483_647
+  ) {
+    throw new BadRequestException('A valid video version is required.');
+  }
+  return Number(value);
+}
+
 export function playback(value: unknown, playing: unknown) {
   if (
     typeof value !== 'number' ||

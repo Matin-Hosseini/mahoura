@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS party_rooms (
   guest_session_hash text,
   expires_at timestamptz NOT NULL,
   revision integer NOT NULL DEFAULT 0,
+  playback_revision integer NOT NULL DEFAULT 0,
   video_name text,
   video_type text,
   video_fingerprint text,
@@ -27,6 +28,7 @@ ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_conversion text;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_version integer NOT NULL DEFAULT 0;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_completed boolean NOT NULL DEFAULT false;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS active_media_id uuid;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS playback_revision integer NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS party_queue (
   id uuid PRIMARY KEY,
   room_id uuid NOT NULL REFERENCES party_rooms(id) ON DELETE CASCADE,

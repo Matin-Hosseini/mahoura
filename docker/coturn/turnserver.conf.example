@@ -1,0 +1,25 @@
+# Example Coturn configuration for MaHoura.
+# Replace every placeholder and install this on a publicly reachable TURN host.
+# Keep static-auth-secret identical to PARTY_CALL_TURN_SECRET on the API.
+
+listening-port=3478
+tls-listening-port=5349
+fingerprint
+use-auth-secret
+static-auth-secret=replace-with-the-same-long-random-secret-as-mahoura
+realm=turn.example.com
+# For TLS, install a certificate for the TURN hostname and uncomment:
+# cert=/etc/letsencrypt/live/turn.example.com/fullchain.pem
+# pkey=/etc/letsencrypt/live/turn.example.com/privkey.pem
+# If the TURN host is behind NAT, configure the public/private address mapping:
+# external-ip=203.0.113.10/10.0.0.10
+
+# Restrict relay allocation range and open the same range in the host firewall.
+min-port=49160
+max-port=49200
+
+# Conservative defaults; tune to the host's available bandwidth and expected load.
+no-multicast-peers
+no-cli
+stale-nonce
+no-loopback-peers
