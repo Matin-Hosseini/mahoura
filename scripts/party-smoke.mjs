@@ -79,18 +79,55 @@ async function waitFor(reader, predicate) {
 
 let room;
 let host;
+let smallRoom;
+let smallHost;
 let reader;
 try {
-  const created = await call('', {
+  await call('', {
     method: 'POST',
-    json: { name: 'Smoke Host' },
+    json: { name: 'Invalid Capacity', maxParticipants: 9 },
+    status: 400,
+  });
+  const smallCreated = await call('', {
+    method: 'POST',
+    json: { name: 'Capacity Smoke', maxParticipants: 2 },
     status: 201,
   });
-  host = cookie(created);
+  const smallId = (await smallCreated.json()).id;
+  smallRoom = `/${smallId}`;
+  smallHost = cookie(smallCreated);
+  const smallInitial = await json(smallRoom, { cookie: smallHost });
+  const spareInvite = await json(`${smallRoom}/invites`, {
+    method: 'POST',
+    cookie: smallHost,
+    json: { maxUses: 1 },
+    status: 201,
+  });
+  await call(`${smallRoom}/join`, {
+    method: 'POST',
+    json: { invite: smallInitial.invite, name: 'Capacity Guest' },
+  });
+  await call(`${smallRoom}/join`, {
+    method: 'POST',
+    json: { invite: spareInvite.invite, name: 'Over Capacity' },
+    status: 409,
+  });
+  await call(smallRoom, { method: 'DELETE', cookie: smallHost });
+  smallRoom = undefined;
+  smallHost = undefined;
+  const created = await call('', {
+    method: 'POST',
+    json: { name: 'Smoke Host', maxParticipants: 8 },
+    status: 201,
+  });
   room = `/${(await created.json()).id}`;
+  host = cookie(created);
   const initial = await json(room, { cookie: host });
   assert.equal(initial.role, 'host');
   assert(initial.invite);
+  assert.equal(initial.maxParticipants, 8);
+  assert.equal(initial.participants.length, 1);
+  assert.equal(initial.participantRole, 'owner');
   await call(room, { status: 401 });
   await call(`${room}/join`, {
     method: 'POST',
@@ -144,15 +181,127 @@ try {
     json: { ...hostSignal, session: randomUUID() },
     status: 409,
   });
-  await exchange(guest, { session: guestSignal.session, leave: true });
-  assert.equal((await exchange(host, hostSignal)).peer, null);
-  await exchange(host, { session: hostSignal.session, leave: true });
-  assert.deepEqual((await json(room, { cookie: host })).call, { host: false, guest: false });
-  console.log(`${mode}: authenticated call signaling, ICE-restart requests, pairing and leave OK.`);
+  assert.equal((await exchange(host, hostSignal)).peer.mic, false);
+  console.log(`${mode}: authenticated call signaling, ICE-restart requests and pairing OK.`);
 
+  // Multi-participant membership, invitations and role-based management.
+  const moderatorInvite = await json(`${room}/invites`, {
+    method: 'POST',
+    cookie: host,
+    json: { role: 'moderator', maxUses: 1 },
+    status: 201,
+  });
+  const moderatorJoin = await call(`${room}/join`, {
+    method: 'POST',
+    json: { invite: moderatorInvite.invite, name: 'Smoke Moderator' },
+  });
+  const moderator = cookie(moderatorJoin);
   await call(`${room}/join`, {
     method: 'POST',
+    json: { invite: moderatorInvite.invite, name: 'Reused moderator invite' },
+    status: 409,
+  });
+  const thirdJoin = await call(`${room}/join`, {
+    method: 'POST',
     json: { invite: initial.invite, name: 'Third person' },
+  });
+  const thirdMember = cookie(thirdJoin);
+  const multi = await json(room, { cookie: host });
+  assert.equal(multi.participants.length, 4);
+  assert.equal(multi.permissions.groupCall, false);
+  assert.equal(multi.call.guest, true);
+  await exchange(guest, { session: guestSignal.session, leave: true });
+  await exchange(host, { session: hostSignal.session, leave: true });
+  assert.deepEqual((await json(room, { cookie: host })).call, { host: false, guest: false });
+  assert.equal(
+    multi.participants.find((person) => person.name === 'Smoke Moderator').role,
+    'moderator',
+  );
+  assert.equal(
+    multi.participants.find((person) => person.name === 'Third person').role,
+    'participant',
+  );
+  await call(`${room}/invites`, {
+    method: 'POST',
+    cookie: thirdMember,
+    json: { maxUses: 1 },
+    status: 403,
+  });
+  await call(`${room}/invites`, {
+    method: 'POST',
+    cookie: moderator,
+    json: { role: 'moderator', maxUses: 1 },
+    status: 403,
+  });
+  const moderatorCreatedInvite = await json(`${room}/invites`, {
+    method: 'POST',
+    cookie: moderator,
+    json: { maxUses: 1 },
+    status: 201,
+  });
+  const fourthJoin = await call(`${room}/join`, {
+    method: 'POST',
+    json: { invite: moderatorCreatedInvite.invite, name: 'Fourth person' },
+  });
+  const fourthMember = cookie(fourthJoin);
+  const fourthState = await json(room, { cookie: fourthMember });
+  assert.equal(fourthState.participants.length, 5);
+  const fourthParticipant = fourthState.participants.find(
+    (person) => person.name === 'Fourth person',
+  );
+  assert(fourthParticipant);
+  await json(`${room}/participants/${fourthParticipant.id}/role`, {
+    method: 'PATCH',
+    cookie: host,
+    json: { role: 'moderator' },
+  });
+  assert.equal((await json(room, { cookie: fourthMember })).participantRole, 'moderator');
+  await json(`${room}/participants/${fourthParticipant.id}/role`, {
+    method: 'PATCH',
+    cookie: host,
+    json: { role: 'participant' },
+  });
+  assert.equal((await json(room, { cookie: fourthMember })).participantRole, 'participant');
+  await json(`${room}/participants/${fourthParticipant.id}/role`, {
+    method: 'PATCH',
+    cookie: host,
+    json: { role: 'owner' },
+  });
+  assert.equal((await json(room, { cookie: host })).participantRole, 'moderator');
+  await json(`${room}/participants/${initial.participantId}/role`, {
+    method: 'PATCH',
+    cookie: fourthMember,
+    json: { role: 'owner' },
+  });
+  assert.equal((await json(room, { cookie: host })).participantRole, 'owner');
+  const moderatorState = await json(room, { cookie: moderator });
+  const thirdParticipant = moderatorState.participants.find(
+    (person) => person.name === 'Third person',
+  );
+  assert(thirdParticipant);
+  await call(`${room}/participants/${thirdParticipant.id}`, {
+    method: 'DELETE',
+    cookie: moderator,
+  });
+  await call(room, { cookie: thirdMember, status: 401 });
+  const revokedInvite = await json(`${room}/invites`, {
+    method: 'POST',
+    cookie: host,
+    json: { maxUses: 1 },
+    status: 201,
+  });
+  await call(`${room}/invites/${revokedInvite.id}`, { method: 'DELETE', cookie: host });
+  await call(`${room}/join`, {
+    method: 'POST',
+    json: { invite: revokedInvite.invite, name: 'Revoked invite user' },
+    status: 401,
+  });
+  await call(`${room}/leave`, { method: 'POST', cookie: fourthMember, json: {} });
+  await call(room, { cookie: fourthMember, status: 401 });
+  await call(`${room}/call`, {
+    method: 'POST',
+    cookie: host,
+    json: hostSignal,
     status: 409,
   });
   await call(`${room}/video?v=0`, { status: 401 });
@@ -255,6 +404,8 @@ try {
   assert.match(stream.headers.get('content-type'), /text\/event-stream/);
   reader = stream.body.getReader();
   await waitFor(reader, (state) => state.video?.ready);
+  await call(`${room}/presence`, { method: 'POST', status: 401 });
+  await json(`${room}/presence`, { method: 'POST', cookie: guest, json: {} });
   await call(`${room}/typing`, { method: 'POST', json: { typing: true }, status: 401 });
   await call(`${room}/typing`, {
     method: 'POST',
@@ -280,7 +431,9 @@ try {
     reader,
     (state) =>
       state.typing.guest === false &&
-      state.chat.some((event) => event.content === 'Hello from guest'),
+      state.chat.some(
+        (event) => event.content === 'Hello from guest' && event.participant_name === 'Smoke Guest',
+      ),
   );
   const firstPlaybackRevision = (await json(room, { cookie: host })).playback.revision;
   await playbackCommand(
@@ -476,7 +629,7 @@ try {
   await call(room, { cookie: guest, status: 404 });
   room = undefined;
   console.log(
-    `${mode}: private room, one-time invite, versioned media access, upload/resume, sequential films, persistent playlist, reorder/remove, byte ranges, optimistic playback conflicts, shared SSE playback, guest film selection, typing, chat, reactions and cleanup OK.`,
+    `${mode}: multi-participant rooms, capacity, reusable and revocable invites, RBAC, participant removal/leave, authenticated call signaling, versioned media access, upload/resume, sequential films, persistent playlist, reorder/remove, byte ranges, optimistic playback conflicts, shared SSE playback, typing, chat attribution, reactions and cleanup OK.`,
   );
   if (process.argv.includes('--mkv')) {
     const mkv = Buffer.from(
@@ -587,4 +740,6 @@ try {
 } finally {
   if (reader) await reader.cancel().catch(() => undefined);
   if (room && host) await call(room, { method: 'DELETE', cookie: host }).catch(() => undefined);
+  if (smallRoom && smallHost)
+    await call(smallRoom, { method: 'DELETE', cookie: smallHost }).catch(() => undefined);
 }
