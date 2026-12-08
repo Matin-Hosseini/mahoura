@@ -3,10 +3,36 @@ export type PartyEvent = {
   role: 'host' | 'guest';
   content: string;
   created_at: string;
+  participant_id: string | null;
+  participant_name: string | null;
 };
 export type Snapshot = {
   id: string;
   role: 'host' | 'guest';
+  participantId: string;
+  participantRole: 'owner' | 'moderator' | 'participant';
+  permissions: {
+    manageMedia: boolean;
+    manageParticipants: boolean;
+    createInvites: boolean;
+    closeRoom: boolean;
+    groupCall: boolean;
+  };
+  participants: {
+    id: string;
+    name: string;
+    role: 'owner' | 'moderator' | 'participant';
+    joinedAt: string;
+  }[];
+  maxParticipants: number;
+  invites: {
+    id: string;
+    role: 'moderator' | 'participant';
+    maxUses: number;
+    uses: number;
+    expiresAt: string;
+    revoked: boolean;
+  }[];
   hostName: string;
   guestName: string | null;
   revision: number;
@@ -27,7 +53,7 @@ export type Snapshot = {
   playback: { playing: boolean; position: number; changedAt: number; revision: number };
   chat: PartyEvent[];
   reactions: PartyEvent[];
-  typing: { host: boolean; guest: boolean };
+  typing: { host: boolean; guest: boolean; participants: string[] };
   call?: { host: boolean; guest: boolean };
 };
 export const emojis = ['❤️', '😂', '😍', '😮', '👏', '🥺'];

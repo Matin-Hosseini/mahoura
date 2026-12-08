@@ -143,7 +143,8 @@
   font-weight: 550;
   margin-top: 6px;
 }
-.form input {
+.form input,
+.form select {
   min-height: 50px;
   width: 100%;
   min-width: 0;
@@ -160,6 +161,7 @@
   opacity: 0.8;
 }
 .form input:focus-visible,
+.form select:focus-visible,
 .form button:focus-visible {
   outline: 2px solid var(--brand-focus);
   outline-offset: 3px;

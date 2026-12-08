@@ -11,6 +11,7 @@ import styles from './entry.module.css';
 export function CreateRoom() {
   const router = useRouter();
   const [name, setName] = useState('');
+  const [maxParticipants, setMaxParticipants] = useState('8');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function create(event: FormEvent<HTMLFormElement>) {
@@ -19,7 +20,10 @@ export function CreateRoom() {
     setBusy(true);
     setError('');
     try {
-      const { id } = await api<{ id: string }>('/api/party/rooms', 'POST', { name });
+      const { id } = await api<{ id: string }>('/api/party/rooms', 'POST', {
+        name,
+        maxParticipants: Number(maxParticipants),
+      });
       router.push(`/room/${id}`);
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Could not create room.');
@@ -38,7 +42,7 @@ export function CreateRoom() {
             <span>One little cinema.</span>
           </h1>
           <p className={styles.description}>
-            Pick a film, invite your favorite person, and share the moment. Every play, pause, laugh
+            Pick a film, invite your favorite people, and share the moment. Every play, pause, laugh
             and heart, together.
           </p>
           <ul className={styles.features}>
@@ -52,7 +56,7 @@ export function CreateRoom() {
               <LuHeart aria-hidden="true" /> Live chat &amp; reactions
             </li>
             <li>
-              <LuVideo aria-hidden="true" /> Private voice &amp; video
+              <LuVideo aria-hidden="true" /> Private 1:1 voice &amp; video
             </li>
           </ul>
         </div>
@@ -64,9 +68,9 @@ export function CreateRoom() {
             }}
           >
             <BrandArtwork />
-            <span className={styles.eyebrow}>Just the two of you</span>
+            <span className={styles.eyebrow}>Your private room</span>
             <h2>Make a night of it.</h2>
-            <p>Create a room, then share your private invitation.</p>
+            <p>Create a room, then invite up to seven people to watch together.</p>
             <label htmlFor="host-name">Your name</label>
             <input
               id="host-name"
@@ -77,6 +81,20 @@ export function CreateRoom() {
               onChange={(event) => setName(event.target.value)}
               placeholder="What should we call you?"
             />
+            <label htmlFor="room-capacity">Room capacity</label>
+            <select
+              id="room-capacity"
+              value={maxParticipants}
+              onChange={(event) => setMaxParticipants(event.target.value)}
+            >
+              <option value="2">2 people</option>
+              <option value="3">3 people</option>
+              <option value="4">4 people</option>
+              <option value="5">5 people</option>
+              <option value="6">6 people</option>
+              <option value="7">7 people</option>
+              <option value="8">8 people</option>
+            </select>
             <EntrySubmit disabled={busy || !name.trim()}>
               {busy ? 'Creating…' : 'Create a room'}
               {!busy && <LuArrowRight aria-hidden="true" />}
@@ -86,7 +104,7 @@ export function CreateRoom() {
                 {error}
               </p>
             )}
-            <small>Invite-only access · Rooms expire after 24 hours</small>
+            <small>Invite-only access · Up to 8 participants · Rooms expire after 24 hours</small>
           </form>
         </EntryCard>
       </section>
