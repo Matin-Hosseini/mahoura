@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 describe('CreateRoom', () => {
-  it('creates a room with only a name and navigates to it', async () => {
+  it('creates a room with a selected participant capacity and navigates to it', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(new Response(JSON.stringify({ id: 'room-id' }), { status: 201 }));
@@ -29,10 +29,26 @@ describe('CreateRoom', () => {
       '/api/party/rooms',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ name: 'Host' }),
+        body: JSON.stringify({ name: 'Host', maxParticipants: 8 }),
       }),
     );
     expect(push).toHaveBeenCalledWith('/room/room-id');
+  });
+
+  it('sends a custom room capacity', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify({ id: 'room-id' }), { status: 201 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    render(<CreateRoom />);
+    await user.type(screen.getByLabelText('Your name'), 'Host');
+    await user.selectOptions(screen.getByLabelText('Room capacity'), '4');
+    await user.click(screen.getByRole('button', { name: /create a room/i }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/party/rooms',
+      expect.objectContaining({ body: JSON.stringify({ name: 'Host', maxParticipants: 4 }) }),
+    );
   });
 
   it('shows a server error and allows the user to retry', async () => {

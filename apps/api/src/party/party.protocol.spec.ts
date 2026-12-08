@@ -3,6 +3,7 @@ import {
   integer,
   inviteFor,
   playback,
+  roomCapacity,
   requiredVideoVersion,
   text,
   token,
@@ -23,6 +24,14 @@ describe('Party protocol', () => {
     expect(validToken('../secret')).toBe(false);
     expect(validId('../secret')).toBe(false);
   });
+
+  it('bounds room capacity to a supported participant count', () => {
+    expect(roomCapacity(undefined)).toBe(8);
+    expect(roomCapacity(2)).toBe(2);
+    expect(roomCapacity(8)).toBe(8);
+    for (const value of [1, 9, 2.5, '8', null]) expect(() => roomCapacity(value)).toThrow();
+  });
+
   it('rejects invalid positions and playback commands', () => {
     expect(playback(12.5, true)).toEqual({ position: 12.5, playing: true });
     for (const value of [-1, Infinity, NaN, '3', 86401])
