@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
 import { LuArrowRight, LuCheck, LuCopy, LuFilm, LuLogOut, LuSend, LuUpload } from 'react-icons/lu';
 import {
   api,
@@ -18,6 +17,12 @@ import styles from './party.module.css';
 import { CinemaPlayer } from './cinema-player';
 import { Playlist } from './playlist';
 import { CallPanel } from './call-panel';
+import { BrandArtwork, BrandMark } from '../brand/brand-mark';
+import { EntryCard, EntryShell, EntrySubmit } from './entry-shell';
+import entryStyles from './entry.module.css';
+import { BottomToolbar, bottomToolbarIcons } from './bottom-toolbar';
+import { ShineBorder } from '../ui/shine-border';
+import { RippleButton } from '../ui/ripple-button';
 
 export function WatchRoom({ id }: { id: string }) {
   const router = useRouter();
@@ -35,7 +40,9 @@ export function WatchRoom({ id }: { id: string }) {
   const [blocked, setBlocked] = useState(false);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
-  const [theater, setTheater] = useState(false);
+  const playerSection = useRef<HTMLElement>(null);
+  const playlistSection = useRef<HTMLDivElement>(null);
+  const chatSection = useRef<HTMLElement>(null);
   const [autoNext, setAutoNext] = useState(true);
   const [queueUploading, setQueueUploading] = useState('');
   const [queueBusy, setQueueBusy] = useState(false);
@@ -43,7 +50,6 @@ export function WatchRoom({ id }: { id: string }) {
   const messages = useRef<HTMLDivElement>(null);
   const followChat = useRef(true);
   const [copied, setCopied] = useState(false);
-  const [origin, setOrigin] = useState('');
   const video = useRef<HTMLVideoElement>(null);
   const current = useRef<Snapshot | null>(null);
   const received = useRef(0);
@@ -63,7 +69,6 @@ export function WatchRoom({ id }: { id: string }) {
     )
       return;
     current.current = value;
-    setOrigin(location.origin);
     received.current = performance.now();
     setSnapshot(value);
   }, []);
@@ -487,56 +492,71 @@ export function WatchRoom({ id }: { id: string }) {
     }
   }
 
+  function scrollTo(section: { current: HTMLElement | HTMLDivElement | null }) {
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? 'auto'
+      : 'smooth';
+    section.current?.scrollIntoView({ behavior, block: 'start' });
+  }
+
   if (booting)
     return (
-      <main className={styles.landing}>
-        <p role="status">Opening your cinema…</p>
-      </main>
+      <EntryShell>
+        <div className={entryStyles.loading}>
+          <BrandArtwork />
+          <p role="status">Opening your cinema…</p>
+        </div>
+      </EntryShell>
     );
   if (!snapshot)
     return (
-      <main className={styles.landing}>
-        <Link href="/" className={styles.brand}>
-          <span className={styles.logo}>M</span> mahoura.
-        </Link>
-        <form
-          className={styles.createCard}
-          onSubmit={(event) => {
-            void join(event);
-          }}
-        >
-          <span className={styles.eyebrow}>YOU ARE INVITED</span>
-          <h2>Join the movie night.</h2>
-          {invite ? (
-            <>
-              <label htmlFor="guest-name">Your name</label>
-              <input
-                id="guest-name"
-                maxLength={40}
-                required
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-              />
-              <button className={styles.primary} disabled={busy || !name.trim()}>
-                Join private room <LuArrowRight aria-hidden="true" />
-              </button>
-            </>
-          ) : (
-            <p>A valid invitation is required. Ask the host for a new link.</p>
-          )}
-          {error && (
-            <p className={styles.error} role="alert">
-              {error}
-            </p>
-          )}
-        </form>
-      </main>
+      <EntryShell>
+        <section className={entryStyles.join} aria-labelledby="join-title">
+          <EntryCard>
+            <form
+              className={entryStyles.form}
+              onSubmit={(event) => {
+                void join(event);
+              }}
+            >
+              <BrandArtwork />
+              <span className={entryStyles.eyebrow}>You are invited</span>
+              <h1 id="join-title">Join the movie night.</h1>
+              {invite ? (
+                <>
+                  <p>Your favorite person is waiting. Make yourself at home.</p>
+                  <label htmlFor="guest-name">Your name</label>
+                  <input
+                    id="guest-name"
+                    autoComplete="nickname"
+                    maxLength={40}
+                    required
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                  <EntrySubmit disabled={busy || !name.trim()}>
+                    {busy ? 'Joining…' : 'Join private room'}
+                    <LuArrowRight aria-hidden="true" />
+                  </EntrySubmit>
+                </>
+              ) : (
+                <p>A valid invitation is required. Ask the host for a new link.</p>
+              )}
+              {error && (
+                <p className={entryStyles.error} role="alert">
+                  {error}
+                </p>
+              )}
+              <small>Private by invitation · Only two people per room</small>
+            </form>
+          </EntryCard>
+        </section>
+      </EntryShell>
     );
   const host = snapshot.role === 'host';
   const ready = !!snapshot.video?.ready;
   const processing = !!snapshot.video?.processing;
   const failed = !!snapshot.video?.failed;
-  const inviteUrl = snapshot.invite ? `${origin}/room/${id}#invite=${snapshot.invite}` : '';
   const queue = snapshot.queue ?? [];
   const nextFilm = queue[0];
   const canSelect =
@@ -551,66 +571,81 @@ export function WatchRoom({ id }: { id: string }) {
       ))}
     </div>
   );
+  const toolbarItems = [
+    { label: 'Cinema', icon: bottomToolbarIcons.cinema, onClick: () => scrollTo(playerSection) },
+    {
+      label: 'Playlist',
+      icon: bottomToolbarIcons.playlist,
+      onClick: () => scrollTo(playlistSection),
+    },
+    { label: 'Chat', icon: bottomToolbarIcons.chat, onClick: () => scrollTo(chatSection) },
+    ...(host && snapshot.invite
+      ? [
+          {
+            label: copied ? 'Copied' : 'Invite',
+            icon: bottomToolbarIcons.invite,
+            onClick: () => {
+              void copyInvite();
+            },
+          },
+        ]
+      : []),
+  ];
   return (
     <main className={styles.room}>
       <header className={styles.topbar}>
-        <Link href="/" className={styles.brand}>
-          <span className={styles.logo}>M</span> mahoura<span className={styles.accent}>.</span>
-        </Link>
-        <div className={styles.status}>
-          <i className={connected ? styles.online : styles.offline} />
-          {connected ? 'Live room' : 'Reconnecting…'}
+        <div className={styles.headerBrand}>
+          <BrandMark />
+          <span className={styles.headerDivider} aria-hidden="true" />
+          <div className={styles.headerIdentity}>
+            <span className={styles.eyebrow}>YOUR LITTLE CINEMA</span>
+            <h1>
+              {snapshot.hostName} & {snapshot.guestName ?? 'your favorite person'}
+            </h1>
+          </div>
+          <div className={styles.status} role="status">
+            <i className={connected ? styles.online : styles.offline} aria-hidden="true" />
+            {connected ? 'Live room' : 'Reconnecting…'}
+          </div>
         </div>
-        {host && (
-          <button
-            className={styles.secondary}
-            onClick={() => {
-              void closeRoom();
-            }}
-          >
-            <LuLogOut aria-hidden="true" /> End room
-          </button>
-        )}
-      </header>
-      <section className={styles.roomTitle}>
-        <div>
-          <span className={styles.eyebrow}>YOUR LITTLE CINEMA</span>
-          <h1>
-            {snapshot.hostName} & {snapshot.guestName ?? 'your favorite person'}
-          </h1>
-        </div>
-        <div className={styles.roomActions}>
-          <span className={styles.role}>{host ? 'Host' : 'Guest'} · Shared playback</span>
+        <div className={styles.topbarActions}>
           {host && snapshot.invite && (
-            <div className={styles.inviteCompact}>
-              <input
-                aria-label="Invitation link"
-                value={inviteUrl}
-                readOnly
-                onFocus={(event) => event.target.select()}
-              />
-              <button
-                type="button"
-                className={styles.secondary}
-                title="Copy private invitation"
-                onClick={() => {
-                  void copyInvite();
-                }}
-              >
-                {copied ? <LuCheck aria-hidden="true" /> : <LuCopy aria-hidden="true" />}
-                {copied ? 'Copied' : 'Copy invite'}
-              </button>
-            </div>
+            <RippleButton
+              type="button"
+              className={styles.secondary}
+              rippleColor="rgba(255,179,182,0.42)"
+              title="Copy private invitation"
+              onClick={() => {
+                void copyInvite();
+              }}
+            >
+              {copied ? <LuCheck aria-hidden="true" /> : <LuCopy aria-hidden="true" />}
+              {copied ? 'Copied' : 'Copy invite'}
+            </RippleButton>
+          )}
+          {host && (
+            <RippleButton
+              type="button"
+              className={styles.endRoom}
+              rippleColor="rgba(255,180,171,0.38)"
+              onClick={() => {
+                void closeRoom();
+              }}
+            >
+              <LuLogOut aria-hidden="true" /> End room
+            </RippleButton>
           )}
         </div>
-      </section>
+      </header>
+
       {error && (
         <p role="alert" className={styles.error}>
           {error}
         </p>
       )}
-      <div className={`${styles.roomGrid} ${theater ? styles.theater : ''}`}>
-        <section className={styles.cinema}>
+
+      <div className={styles.roomGrid}>
+        <section ref={playerSection} className={styles.cinema} aria-label="Cinema screen">
           {ready ? (
             <CinemaPlayer
               key={snapshot.video?.version}
@@ -623,7 +658,6 @@ export function WatchRoom({ id }: { id: string }) {
               blocked={blocked}
               volume={volume}
               muted={muted}
-              theater={theater}
               canNext={canNext}
               onControl={(playing, at, completed) => {
                 void control(playing, at, completed);
@@ -641,7 +675,6 @@ export function WatchRoom({ id }: { id: string }) {
                   video.current.muted = silence;
                 }
               }}
-              onTheater={() => setTheater((value) => !value)}
               onNext={() => {
                 if (nextFilm) void queueAction('select', nextFilm.id);
               }}
@@ -651,6 +684,13 @@ export function WatchRoom({ id }: { id: string }) {
             </CinemaPlayer>
           ) : (
             <div className={styles.screen}>
+              {!snapshot.video && !uploading && (
+                <ShineBorder
+                  shineColor={['#E11D48', '#FFB3B6', '#FFB95F']}
+                  duration={22}
+                  aria-hidden="true"
+                />
+              )}
               <div className={styles.empty}>
                 <LuFilm className={styles.screenIcon} aria-hidden="true" />
                 <h2>
@@ -720,42 +760,79 @@ export function WatchRoom({ id }: { id: string }) {
               {reactionOverlay}
             </div>
           )}
-          <div className={styles.filmInfo}>
-            <div>
-              <span className={styles.eyebrow}>NOW SHOWING</span>
-              <h2>{snapshot.video?.name ?? 'No film selected'}</h2>
-              {snapshot.video?.completed && !host && (
-                <small className={styles.nextFilmHint}>
-                  The film has ended. Replay or choose the next queued film.
-                </small>
+
+          <section className={styles.filmShelf} aria-label="Now showing and up next">
+            <div className={styles.filmInfo}>
+              <div>
+                <span className={styles.eyebrow}>NOW SHOWING</span>
+                <h2>{snapshot.video?.name ?? 'No film selected'}</h2>
+                {snapshot.video?.completed && !host && (
+                  <small className={styles.nextFilmHint}>
+                    The film has ended. Replay or choose the next queued film.
+                  </small>
+                )}
+              </div>
+              {snapshot.video?.completed ? (
+                host ? (
+                  <label className={styles.secondary}>
+                    <LuUpload aria-hidden="true" /> Choose next film
+                    <input
+                      disabled={uploading || !!queueUploading || busy || queueBusy || !connected}
+                      type="file"
+                      aria-label="Choose current film"
+                      accept=".mp4,.webm,.mkv,video/mp4,video/webm,video/x-matroska"
+                      className={styles.fileInput}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        if (file) void upload(file);
+                        event.target.value = '';
+                      }}
+                    />
+                  </label>
+                ) : (
+                  <span className={styles.filmStatus}>Finished</span>
+                )
+              ) : (
+                <span className={styles.filmStatus}>
+                  {ready
+                    ? snapshot.playback.playing
+                      ? 'Playing'
+                      : 'Paused'
+                    : processing
+                      ? 'Preparing film'
+                      : failed
+                        ? 'Preparation failed'
+                        : snapshot.video
+                          ? 'Awaiting upload'
+                          : 'Waiting for a film'}
+                </span>
               )}
             </div>
-            {snapshot.video?.completed ? (
-              host ? (
-                <label className={styles.secondary}>
-                  <LuUpload aria-hidden="true" /> Choose next film
-                  <input
-                    disabled={uploading || !!queueUploading || busy || queueBusy || !connected}
-                    type="file"
-                    aria-label="Choose current film"
-                    accept=".mp4,.webm,.mkv,video/mp4,video/webm,video/x-matroska"
-                    className={styles.fileInput}
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (file) void upload(file);
-                      event.target.value = '';
-                    }}
-                  />
-                </label>
-              ) : (
-                <span>Finished</span>
-              )
-            ) : (
-              <span>{snapshot.playback.playing ? 'Playing' : 'Paused'}</span>
-            )}
-          </div>
+            <div ref={playlistSection} className={styles.playlistSlot}>
+              <Playlist
+                queue={queue}
+                host={host}
+                connected={connected}
+                busy={busy || queueBusy}
+                uploading={uploading}
+                queueUploading={queueUploading}
+                canSelect={canSelect}
+                autoNext={autoNext}
+                onAutoNext={setAutoNext}
+                onAdd={(files) => {
+                  void enqueue(files);
+                }}
+                onAction={(action, id, direction) => {
+                  void queueAction(action, id, direction);
+                }}
+              />
+            </div>
+          </section>
+        </section>
+
+        <aside className={styles.sidebar} aria-label="Room companion">
           <CallPanel
-            key={`${id}:${snapshot.role}`}
+            key={`${id}:${snapshot.role}:${connected ? 'connected' : 'disconnected'}`}
             path={path}
             host={host}
             name={host ? snapshot.hostName : (snapshot.guestName ?? 'Guest')}
@@ -763,110 +840,105 @@ export function WatchRoom({ id }: { id: string }) {
             partnerJoined={!!snapshot.call?.[host ? 'guest' : 'host']}
             connected={connected}
           />
-          <Playlist
-            queue={queue}
-            host={host}
-            connected={connected}
-            busy={busy || queueBusy}
-            uploading={uploading}
-            queueUploading={queueUploading}
-            canSelect={canSelect}
-            autoNext={autoNext}
-            onAutoNext={setAutoNext}
-            onAdd={(files) => {
-              void enqueue(files);
-            }}
-            onAction={(action, id, direction) => {
-              void queueAction(action, id, direction);
-            }}
-          />
-        </section>
-        <aside className={styles.chat}>
-          <header>
-            <span className={styles.eyebrow}>TOGETHER IN THE MOMENT</span>
-            <h2>Room chat</h2>
-            <small>
-              {snapshot.guestName
-                ? `${snapshot.hostName} · ${snapshot.guestName}`
-                : 'Waiting for your guest'}
-            </small>
-          </header>
-          <div
-            ref={messages}
-            className={styles.messages}
-            role="log"
-            aria-live="polite"
-            onScroll={(event) => {
-              const list = event.currentTarget;
-              followChat.current = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
-            }}
-          >
-            {snapshot.chat.length ? (
-              snapshot.chat.map((event) => (
-                <article
-                  key={event.id}
-                  className={event.role === snapshot.role ? styles.mine : styles.theirs}
-                >
-                  <small>{event.role === 'host' ? snapshot.hostName : snapshot.guestName}</small>
-                  <p>{event.content}</p>
-                </article>
-              ))
-            ) : (
-              <p className={styles.muted}>Say something sweet. This space is just for you two.</p>
-            )}
-            {otherTyping && (
-              <div className={styles.typing} role="status" aria-live="polite">
-                <span>{otherName} is typing…</span>
-                <span className={styles.typingDots} aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                </span>
+          <section ref={chatSection} id="room-chat" className={styles.chat} aria-label="Room chat">
+            <header>
+              <div>
+                <span className={styles.eyebrow}>JUST THE TWO OF YOU</span>
+                <h2>Room chat</h2>
               </div>
-            )}
-          </div>
-          <div className={styles.chatBottom}>
-            <div className={styles.reactions}>
-              {emojis.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  aria-label={`Send ${emoji} reaction`}
-                  disabled={!connected}
-                  onClick={() => {
-                    void send('reaction', emoji);
-                  }}
-                >
-                  {emoji}
-                </button>
-              ))}
-            </div>
-            <form
-              className={styles.composer}
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (message.trim()) void send('chat', message);
+              <small>
+                {snapshot.guestName
+                  ? `${snapshot.hostName} · ${snapshot.guestName}`
+                  : 'Waiting for your guest'}
+              </small>
+            </header>
+            <div
+              ref={messages}
+              className={styles.messages}
+              role="log"
+              aria-live="polite"
+              onScroll={(event) => {
+                const list = event.currentTarget;
+                followChat.current = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
               }}
             >
-              <input
-                aria-label="Chat message"
-                placeholder="Write a message…"
-                maxLength={500}
-                value={message}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setMessage(value);
-                  updateTyping(value);
+              {snapshot.chat.length ? (
+                snapshot.chat.map((event) => (
+                  <article
+                    key={event.id}
+                    className={event.role === snapshot.role ? styles.mine : styles.theirs}
+                  >
+                    <small>{event.role === 'host' ? snapshot.hostName : snapshot.guestName}</small>
+                    <p>{event.content}</p>
+                  </article>
+                ))
+              ) : (
+                <p className={styles.muted}>Say something sweet. This space is just for you two.</p>
+              )}
+              {otherTyping && (
+                <div className={styles.typing} role="status" aria-live="polite">
+                  <span>{otherName} is typing…</span>
+                  <span className={styles.typingDots} aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                </div>
+              )}
+            </div>
+            <div className={styles.chatBottom}>
+              <div className={styles.reactions} role="group" aria-label="Quick reactions">
+                {emojis.map((emoji) => (
+                  <RippleButton
+                    key={emoji}
+                    type="button"
+                    className={styles.reactionButton}
+                    rippleColor="rgba(255,179,182,0.42)"
+                    aria-label={`Send ${emoji} reaction`}
+                    disabled={!connected}
+                    onClick={() => {
+                      void send('reaction', emoji);
+                    }}
+                  >
+                    {emoji}
+                  </RippleButton>
+                ))}
+              </div>
+              <form
+                className={styles.composer}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (message.trim()) void send('chat', message);
                 }}
-                onBlur={stopTyping}
-              />
-              <button className={styles.primary} disabled={!connected || !message.trim()}>
-                <LuSend aria-hidden="true" /> Send
-              </button>
-            </form>
-          </div>
+              >
+                <input
+                  aria-label="Chat message"
+                  placeholder="Say something sweet…"
+                  maxLength={500}
+                  value={message}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setMessage(value);
+                    updateTyping(value);
+                  }}
+                  onBlur={stopTyping}
+                />
+                <RippleButton
+                  type="submit"
+                  className={styles.sendButton}
+                  rippleColor="rgba(255,250,249,0.5)"
+                  aria-label="Send message"
+                  disabled={!connected || !message.trim()}
+                >
+                  <LuSend aria-hidden="true" />
+                </RippleButton>
+              </form>
+            </div>
+          </section>
         </aside>
       </div>
+
+      <BottomToolbar items={toolbarItems} />
       <footer className={styles.footer}>
         Private by invitation · Room expires {new Date(snapshot.expiresAt).toLocaleString()} · Use
         only media you have permission to share.

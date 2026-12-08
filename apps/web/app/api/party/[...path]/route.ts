@@ -76,8 +76,15 @@ async function proxy(request: Request, context: Context) {
       if (value) responseHeaders.set(key, value);
     }
     for (const cookie of upstream.headers.getSetCookie()) {
+      const forwardedProto = request.headers
+        .get('x-forwarded-proto')
+        ?.split(',')[0]
+        ?.trim()
+        .toLowerCase();
       const secure =
-        incoming.protocol === 'https:' || request.headers.get('x-forwarded-proto') === 'https';
+        process.env.COOKIE_SECURE === 'true' ||
+        incoming.protocol === 'https:' ||
+        forwardedProto === 'https';
       responseHeaders.append('set-cookie', secure ? `${cookie}; Secure` : cookie);
     }
     return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });

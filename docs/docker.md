@@ -11,7 +11,7 @@ Both stacks are independent Compose projects (`mahoura-dev`, `mahoura-prod`), wi
 | PostgreSQL |                  5433 |                 5434 |           5432 |
 | Redis      |                  6380 |                 6381 |           6379 |
 
-All published ports bind to 127.0.0.1 by design. The web service connects to the API through the `app` bridge, and only the API is attached to both `app` and `data`. The data bridge is project-scoped, not an `internal: true` network, so loopback DB ports remain available for local tooling. Network names, volume names, and image tags are different between environments.
+All published ports bind to 127.0.0.1 by design. The web service connects to the API through the `app` bridge, and only the API is attached to both `app` and `data`. The data bridge is project-scoped, not an `internal: true` network, so loopback DB ports remain available for local tooling. Network names, volume names, and image tags are different between environments. For public testing, Tailscale Funnel listens on its HTTPS port 443 and forwards to the loopback Web port 8080; this is a host-level ingress, not an additional Compose port mapping.
 
 PostgreSQL 18 persists at `/var/lib/postgresql` (not the pre-18 `/var/lib/postgresql/data` mount). Redis uses AOF with every-second fsync and `/data`. Application containers are disposable and non-root; production has no source bind mounts or development dependencies. Images use versioned major tags; their patch versions may change when rebuilding. Record image digests and scan images before actual release.
 
@@ -47,14 +47,87 @@ docker compose --env-file .env.dev -f compose.dev.yaml ps
 docker compose --env-file .env.dev -f compose.dev.yaml logs -f api web
 ```
 
-## Production (local production-mode validation)
+## Production-mode build and run
+
+The production Compose project is named `mahoura-prod` and is independent from `mahoura-dev`. It builds these project-owned images:
+
+- `mahoura-web:prod` — Next.js standalone server
+- `mahoura-api:prod` — NestJS production runtime with FFmpeg
+- `mahoura-postgres:prod` — PostgreSQL 18 with the app-role initializer
+
+Redis uses the upstream `redis:8-alpine` image. The production containers have no source bind mounts and do not run development servers. Application containers run as non-root, drop Linux capabilities, use init processes, bounded logs and graceful shutdown. The production data volumes are separate from development.
+
+Generate the independent production secrets once (this also creates `.env.dev` if it does not exist):
 
 ```powershell
-docker compose --env-file .env.prod -f compose.prod.yaml up --build -d --wait --wait-timeout 300
+pnpm docker:env
+```
+
+Validate and build the production images:
+
+```powershell
+docker compose --env-file .env.prod -f compose.prod.yaml config --quiet
+pnpm docker:prod:build
+```
+
+Start the already-built images without rebuilding them:
+
+```powershell
+pnpm docker:prod:up
 docker compose --env-file .env.prod -f compose.prod.yaml ps
 ```
 
-The web image uses Next.js standalone output and copies static/public assets. The API image uses a production-only pnpm deploy and starts `node dist/main.js`. Both run as `node`, drop Linux capabilities, have init processes, bounded logging and graceful shutdown. PostgreSQL creates a dedicated non-superuser application role on first initialization, separate from the admin role. The application role may create tables in `public`; define migrations and a separate migration role before implementing the product schema. No ORM, business schema, migration runner or Redis business state is introduced yet.
+The `docker:prod:up` command uses `--no-build`; it will not silently rebuild the application. To include later source changes in production, run `pnpm docker:prod:build` again, then `pnpm docker:prod:up`. Compose recreates containers whose image changed.
+
+The Web service is published only on `127.0.0.1:8080`. The API (`127.0.0.1:8081`), PostgreSQL (`127.0.0.1:5434`) and Redis (`127.0.0.1:6381`) are also loopback-only for local diagnostics. The public ingress described below exposes **only Web**; Web proxies API requests over the private Compose network. No database or API port is exposed to the public internet. In production, the Web proxy forces the API session cookie's `Secure` attribute even though the internal container-to-container hop uses HTTP.
+
+PostgreSQL 18 persists at `/var/lib/postgresql` (not the pre-18 `/var/lib/postgresql/data` mount). Redis uses AOF with every-second fsync and `/data`. PostgreSQL creates a dedicated non-superuser application role on first initialization. The application role may create tables in `public`; the product schema is initialized by the API at runtime. There is no separate migration runner yet.
+
+## Public HTTPS link without buying a domain
+
+For the requested two-person internet test, use **Tailscale Funnel** from the Windows host. It gives the production Web container a public HTTPS address under Tailscale's automatically assigned `*.ts.net` hostname. You do not need to buy or configure your own domain, expose your home router, obtain a static public IP, or configure port forwarding.
+
+The Tailscale client runs on the Windows host, not in the application containers. It forwards public HTTPS traffic to the loopback-only Web port `127.0.0.1:8080`; API, PostgreSQL and Redis remain private. The guest only needs a browser and does not need a Tailscale account or client.
+
+Prerequisites:
+
+1. Install Tailscale on the Windows host and sign in: <https://tailscale.com/download>.
+2. In the Tailscale admin console, ensure MagicDNS and HTTPS certificates are enabled and Funnel is permitted for your tailnet. The first Funnel start may open an approval page.
+3. Start the production stack using the steps above.
+
+Start the public link:
+
+```powershell
+pnpm docker:prod:public
+tailscale funnel status
+```
+
+The helper checks `http://127.0.0.1:8080/api/health`, starts Funnel in the background on HTTPS port 443, and prints the public URL. Open that **public URL** (not `localhost`) on your own browser, create a room, and use **Copy invite** inside the room. The invitation builder uses the current browser origin, so opening the room from the public URL ensures the copied invite points to the public HTTPS address.
+
+To stop exposing the app:
+
+```powershell
+pnpm docker:prod:public:off
+```
+
+To stop the production containers while preserving their named data volumes:
+
+```powershell
+pnpm docker:prod:down
+```
+
+Do not use `down -v` unless you intentionally want to delete the production database, Redis data and uploaded media.
+
+### Public-link behaviour and limits
+
+- The `*.ts.net` hostname is assigned by Tailscale; it is not your raw public IP and it is not a custom domain you own. It is the no-purchase HTTPS option selected for this test.
+- The Funnel URL is publicly reachable by anyone who has it. Room contents still require the one-time room invitation, but the landing page itself is public and anyone who discovers the base URL can open it. Share only the room invite with the intended guest.
+- The host computer, Docker Desktop, production containers and Tailscale must remain running. Turning off Funnel or shutting down the host makes the link unavailable.
+- Funnel has non-configurable bandwidth limits. This is suitable for a private test, not a permanent public media-hosting service.
+- WebRTC media is peer-to-peer where NAT allows it. The API has a default STUN server; some restrictive networks may require a TURN service. If calls connect inconsistently, configure `PARTY_CALL_TURN_URL`, `PARTY_CALL_TURN_USERNAME` and `PARTY_CALL_TURN_PASSWORD` in `.env.prod`, then recreate the API container.
+- A raw `http://<public-ip>:8080` link is deliberately not the recommended route: it is not a secure context for browser camera/microphone permissions. Direct-IP HTTPS would additionally require a publicly reachable address, router/firewall configuration and automated certificate issuance/renewal.
+
+Cloudflare Quick Tunnels are not used here because Cloudflare documents that they do not support Server-Sent Events, while this app uses SSE for room updates. Tailscale Funnel is used as the HTTPS reverse proxy instead.
 
 ## Health and smoke tests
 
@@ -62,7 +135,7 @@ The web image uses Next.js standalone output and copies static/public assets. Th
 
 ```powershell
 node scripts/docker-smoke.mjs dev
-node scripts/docker-smoke.mjs prod
+pnpm docker:prod:smoke
 # With both environments running:
 node scripts/docker-smoke.mjs both
 ```

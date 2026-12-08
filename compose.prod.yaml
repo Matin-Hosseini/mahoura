@@ -23,6 +23,7 @@ services:
     environment:
       NODE_ENV: production
       API_INTERNAL_URL: http://api:3001
+      COOKIE_SECURE: 'true'
       HOSTNAME: 0.0.0.0
       PORT: '3000'
     ports:

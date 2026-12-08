@@ -19,8 +19,16 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
     await host.getByLabel('Your name').fill('Host');
     await host.getByRole('button', { name: 'Create a room' }).click();
     await expect(host.getByText('Live room')).toBeVisible();
-    const link = await host.getByLabel('Invitation link').inputValue();
-    await guest.goto(link);
+    await expect(host.getByRole('link', { name: 'MaHoura home' })).toBeVisible();
+    const roomId = /\/room\/([0-9a-f-]+)/.exec(host.url())?.[1];
+    if (!roomId) throw new Error('Host room URL is missing its room ID.');
+    const invite = await host.evaluate(async (id) => {
+      const response = await fetch(`/api/party/rooms/${id}`);
+      if (!response.ok) throw new Error('Could not read the room invitation.');
+      return (await response.json()).invite as string;
+    }, roomId);
+    await guest.goto(`${base}/room/${roomId}#invite=${invite}`);
+    await expect(guest.getByRole('link', { name: 'MaHoura home' })).toBeVisible();
     await guest.getByLabel('Your name').fill('Guest');
     await guest.getByRole('button', { name: 'Join private room' }).click();
     await expect(guest.getByText('Live room')).toBeVisible();
@@ -78,11 +86,37 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
         guest.locator('video').evaluate((element: HTMLVideoElement) => element.currentTime),
       )
       .toBeCloseTo(0, 0);
+    // Subtitle files are local: choosing one never affects the other participant.
+    await guest.getByRole('button', { name: 'Player settings' }).click();
+    await guest.getByLabel('Choose subtitle file (.srt, .vtt)').setInputFiles({
+      name: 'local.srt',
+      mimeType: 'application/x-subrip',
+      buffer: Buffer.from('1\n00:00:00,000 --> 00:00:05,000\nسلام MaHoura'),
+    });
+    await expect(guest.getByText('local.srt', { exact: true })).toBeVisible();
+    await guest.getByRole('button', { name: 'Close player settings' }).click();
+    await expect(guest.getByText('سلام MaHoura', { exact: true })).toBeVisible();
+    await expect(host.getByText('سلام MaHoura', { exact: true })).toHaveCount(0);
+    await guest.getByRole('button', { name: 'Subtitles', exact: true }).click();
+    await expect(guest.getByText('سلام MaHoura', { exact: true })).toHaveCount(0);
     await guest.getByLabel('Chat message').fill('Watching together!');
     await expect(host.getByText('Guest is typing…')).toBeVisible();
-    await guest.getByRole('button', { name: 'Send', exact: true }).click();
+    await guest.getByRole('button', { name: 'Send message' }).click();
     await expect(host.getByText('Watching together!')).toBeVisible();
     await expect(host.getByText('Guest is typing…')).not.toBeVisible();
+    // The cinema, lounge, chat and playlist stay available together; no redundant
+    // hide-chat or cinema-focus toggles are exposed in the room.
+    const player = host.getByRole('region', { name: 'Video player: sample.webm' });
+    await player.evaluate((element) => {
+      element.dataset.layoutCheck = 'original';
+    });
+    await expect(host.getByRole('region', { name: 'Room chat' })).toBeVisible();
+    await expect(host.getByRole('region', { name: 'Playlist' })).toBeVisible();
+    await expect(host.getByRole('region', { name: 'Live lounge' })).toBeVisible();
+    await expect(
+      host.getByRole('button', { name: /Cinema focus|Hide chat|Show chat/ }),
+    ).toHaveCount(0);
+    await expect(host.locator('video')).toHaveAttribute('data-layout-check', 'original');
     await host.getByRole('button', { name: 'Send ❤️ reaction' }).click();
     await expect(guest.locator('span').filter({ hasText: /^❤️$/ })).toBeVisible();
     await guest.reload();

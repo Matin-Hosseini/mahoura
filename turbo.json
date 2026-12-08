@@ -27,5 +27,5 @@
       "outputs": ["coverage/**"]
     }
   },
-  "globalEnv": ["API_INTERNAL_URL"]
+  "globalEnv": ["API_INTERNAL_URL", "COOKIE_SECURE"]
 }

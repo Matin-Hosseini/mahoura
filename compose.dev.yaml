@@ -57,6 +57,11 @@ services:
           initial_sync: true
 
         - action: sync
+          path: ./apps/web/lib
+          target: /workspace/apps/web/lib
+          initial_sync: true
+
+        - action: sync
           path: ./apps/web/public
           target: /workspace/apps/web/public
           initial_sync: true
@@ -69,6 +74,11 @@ services:
         - action: sync+restart
           path: ./apps/web/next.config.js
           target: /workspace/apps/web/next.config.js
+          initial_sync: true
+
+        - action: sync+restart
+          path: ./apps/web/postcss.config.mjs
+          target: /workspace/apps/web/postcss.config.mjs
           initial_sync: true
 
         - action: sync+restart

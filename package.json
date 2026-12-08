@@ -16,7 +16,14 @@
     "snapshot": "node scripts/snapshot.mjs",
     "docker:env": "node scripts/init-docker-env.mjs",
     "docker:smoke": "node scripts/docker-smoke.mjs",
-    "party:smoke": "node scripts/party-smoke.mjs"
+    "party:smoke": "node scripts/party-smoke.mjs",
+    "docker:prod:build": "docker compose --env-file .env.prod -f compose.prod.yaml build",
+    "docker:prod:up": "docker compose --env-file .env.prod -f compose.prod.yaml up -d --no-build --wait --wait-timeout 300",
+    "docker:prod:public": "node scripts/docker-prod-public.mjs start",
+    "docker:prod:public:off": "node scripts/docker-prod-public.mjs off",
+    "docker:prod:smoke": "node scripts/docker-smoke.mjs prod",
+    "docker:prod:logs": "docker compose --env-file .env.prod -f compose.prod.yaml logs -f --tail=100 web api",
+    "docker:prod:down": "docker compose --env-file .env.prod -f compose.prod.yaml down"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.4",

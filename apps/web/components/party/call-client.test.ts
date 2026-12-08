@@ -27,6 +27,16 @@ function setup() {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('CallClient device lifecycle', () => {
+  it('publishes the initial waiting status after the first signaling response', async () => {
+    const { client, view } = setup();
+
+    client.start();
+
+    expect(view().status).toBe('idle');
+    await vi.waitFor(() => expect(view().status).toBe('waiting'));
+    client.stop();
+  });
+
   it('only captures explicitly selected devices and releases them independently', async () => {
     const { client, getUserMedia, view } = setup();
     const audio = fakeTrack('audio');

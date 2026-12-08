@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import localFont from 'next/font/local';
 import './globals.css';
 
@@ -12,9 +12,12 @@ const geistMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: 'Mahoura Party',
-  description: 'Watch together, wherever you are.',
+  title: { default: 'MaHoura — Your little cinema', template: '%s | MaHoura' },
+  applicationName: 'MaHoura',
+  description: 'A private cinema for two. Watch, talk and share a movie night together.',
 };
+
+export const viewport: Viewport = { themeColor: '#161215', colorScheme: 'dark' };
 
 export default function RootLayout({
   children,
@@ -22,8 +25,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
-      <body className={`${geistSans.variable} ${geistMono.variable}`}>{children}</body>
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} font-sans dark`}>
+      <body>{children}</body>
     </html>
   );
 }

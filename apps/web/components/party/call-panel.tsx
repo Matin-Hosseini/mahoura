@@ -2,17 +2,16 @@
 
 import { useEffect, useRef, useState } from 'react';
 import {
-  LuChevronDown,
-  LuChevronUp,
   LuMic,
   LuMicOff,
-  LuPhone,
-  LuPhoneOff,
+  LuMonitorUp,
   LuVideo,
   LuVideoOff,
   LuVolume2,
   LuVolumeX,
+  LuUsers,
 } from 'react-icons/lu';
+import { RippleButton } from '../ui/ripple-button';
 import { CallClient, emptyCall, type CallView } from './call-client';
 import styles from './call-panel.module.css';
 
@@ -32,6 +31,7 @@ function MediaTile({
   mic,
   local,
   muted,
+  status,
 }: {
   stream: MediaStream | null;
   name: string;
@@ -39,6 +39,7 @@ function MediaTile({
   mic: boolean;
   local?: boolean;
   muted?: boolean;
+  status: string;
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const [blocked, setBlocked] = useState(false);
@@ -61,200 +62,183 @@ function MediaTile({
       element.srcObject = null;
     };
   }, [stream]);
-  // Keep the remote audio element mounted even when the camera is off.
+  const initial = name.trim().slice(0, 1).toUpperCase() || '♡';
   return (
-    <div className={styles.tile}>
+    <article className={styles.tile} aria-label={`${name} media state`}>
       <video
         ref={video}
         autoPlay
         playsInline
         muted={!!local || !!muted}
-        aria-label={`${name} call video`}
+        aria-label={`${name} video`}
         className={`${styles.video} ${camera ? '' : styles.hiddenVideo} ${local ? styles.mirror : ''}`}
         onPlaying={() => setBlocked(false)}
       />
       {!camera && (
         <span className={styles.avatar} aria-hidden="true">
-          {name.trim().slice(0, 1).toUpperCase() || '♡'}
+          {initial}
         </span>
       )}
+      <div className={styles.tileGlow} aria-hidden="true" />
       <div className={styles.tileLabel}>
-        <span>
-          {name}
-          {local ? ' (you)' : ''}
+        <div>
+          <strong>{local ? `${name} (You)` : name}</strong>
+          <small>{status}</small>
+        </div>
+        <span className={styles.indicators}>
+          {mic ? <LuMic aria-label="Microphone on" /> : <LuMicOff aria-label="Microphone off" />}
+          {camera ? <LuVideo aria-label="Camera on" /> : <LuVideoOff aria-label="Camera off" />}
         </span>
-        {mic ? <LuMic aria-label="Microphone on" /> : <LuMicOff aria-label="Microphone off" />}
       </div>
-      {!local && stream && blocked && (
+      {blocked && !local && (
         <button
           type="button"
-          className={styles.enableAudio}
+          className={styles.audioHint}
           onClick={() => {
-            void video.current
-              ?.play()
+            const element = video.current;
+            if (!element) return;
+            void element
+              .play()
               .then(() => setBlocked(false))
               .catch(() => setBlocked(true));
           }}
         >
-          Enable call audio
+          Enable partner audio
         </button>
       )}
-    </div>
+    </article>
   );
 }
 
-const statusText = {
-  idle: 'Talk while you watch',
-  waiting: 'Waiting for your partner',
-  connecting: 'Connecting call…',
-  connected: 'Call connected',
-  reconnecting: 'Reconnecting call…',
-};
-
 export function CallPanel({ path, host, name, partner, partnerJoined, connected }: Props) {
   const client = useRef<CallClient | null>(null);
+  const started = useRef(false);
   const [view, setView] = useState<CallView>(emptyCall);
-  const [collapsed, setCollapsed] = useState(false);
   const [muted, setMuted] = useState(false);
-  const active = view.status !== 'idle';
+
   useEffect(() => {
-    const leave = () => {
-      client.current?.stop();
-      client.current = null;
-    };
-    window.addEventListener('pagehide', leave);
-    return () => {
-      window.removeEventListener('pagehide', leave);
+    if (!connected) {
       client.current?.stop('', false);
       client.current = null;
-    };
-  }, []);
-  function join() {
-    if (
-      !window.isSecureContext ||
-      !navigator.mediaDevices?.getUserMedia ||
-      !window.RTCPeerConnection
-    ) {
-      setView({
-        ...emptyCall,
-        error: 'Calls require HTTPS or localhost and a browser with WebRTC support.',
-      });
+      started.current = false;
       return;
     }
-    client.current?.stop('', false);
+    if (started.current) return;
     const call = new CallClient(`${path}/call`, host, setView);
     client.current = call;
-    setCollapsed(false);
-    setMuted(false);
+    started.current = true;
     call.start();
-  }
-  function leave() {
-    client.current?.stop();
-    client.current = null;
-  }
+    return () => {
+      call.stop('', false);
+      if (client.current === call) client.current = null;
+      started.current = false;
+    };
+  }, [connected, host, path]);
+
+  // Keep the rendered state in sync with room connectivity without setting
+  // React state from inside an effect. The client is stopped silently on disconnect.
+  const activeView = connected ? view : emptyCall;
+  const participantCount = 1 + Number(partnerJoined);
+  const partnerStatus = !partnerJoined
+    ? 'Not in the room yet'
+    : activeView.status === 'connected'
+      ? 'Ready to talk'
+      : activeView.status === 'connecting' || activeView.status === 'reconnecting'
+        ? 'Joining voice & video'
+        : 'In the room';
+  const roomStatus =
+    !connected || activeView.error
+      ? 'Reconnecting to your private lounge…'
+      : partnerJoined
+        ? 'You are both here. Say hello whenever you are ready.'
+        : 'Your partner will appear here when they join.';
+
   return (
-    <section className={styles.panel} aria-label="Private call">
+    <section className={styles.panel} aria-label="Live lounge">
       <header className={styles.header}>
         <div className={styles.heading}>
-          <span className={styles.mark}>
-            <LuPhone aria-hidden="true" />
+          <span className={styles.mark} aria-hidden="true">
+            <LuMonitorUp />
           </span>
           <div>
-            <h2>Just us, live</h2>
-            <p role="status">
-              {!active && partnerJoined
-                ? `${partner} is waiting in the call`
-                : statusText[view.status]}
-            </p>
+            <span className={styles.kicker}>LIVE LOUNGE</span>
+            <h2>Talk while the movie plays</h2>
+            <p>{roomStatus}</p>
           </div>
         </div>
-        {active ? (
-          <div className={styles.controls}>
-            <button
-              type="button"
-              aria-label={view.mic ? 'Turn microphone off' : 'Turn microphone on'}
-              aria-pressed={view.mic}
-              title={view.mic ? 'Turn microphone off' : 'Turn microphone on'}
-              disabled={!!view.pending}
-              onClick={() => {
-                void client.current?.toggle('audio');
-              }}
-            >
-              {view.mic ? <LuMic /> : <LuMicOff />}
-            </button>
-            <button
-              type="button"
-              aria-label={view.camera ? 'Turn camera off' : 'Turn camera on'}
-              aria-pressed={view.camera}
-              title={view.camera ? 'Turn camera off' : 'Turn camera on'}
-              disabled={!!view.pending}
-              onClick={() => {
-                void client.current?.toggle('video');
-              }}
-            >
-              {view.camera ? <LuVideo /> : <LuVideoOff />}
-            </button>
-            <button
-              type="button"
-              aria-label={muted ? 'Unmute partner' : 'Mute partner'}
-              aria-pressed={muted}
-              title={muted ? 'Unmute partner' : 'Mute partner'}
-              onClick={() => setMuted((value) => !value)}
-            >
-              {muted ? <LuVolumeX /> : <LuVolume2 />}
-            </button>
-            <button
-              type="button"
-              aria-label={collapsed ? 'Show call video' : 'Hide call video'}
-              aria-expanded={!collapsed}
-              title={collapsed ? 'Show call video' : 'Hide call video'}
-              onClick={() => setCollapsed((value) => !value)}
-            >
-              {collapsed ? <LuChevronDown /> : <LuChevronUp />}
-            </button>
-            <button
-              type="button"
-              className={styles.hangup}
-              aria-label="Leave call"
-              title="Leave call"
-              onClick={leave}
-            >
-              <LuPhoneOff />
-            </button>
-          </div>
-        ) : (
-          <button type="button" className={styles.join} disabled={!connected} onClick={join}>
-            <LuPhone aria-hidden="true" /> {partnerJoined ? 'Join call' : 'Start call'}
-          </button>
-        )}
+        <div className={styles.presence} role="status" aria-live="polite">
+          <LuUsers aria-hidden="true" />
+          {participantCount}/2 here
+        </div>
       </header>
-      {active && (
-        <>
-          <div className={`${styles.tiles} ${collapsed ? styles.collapsed : ''}`}>
-            <MediaTile stream={view.local} name={name} camera={view.camera} mic={view.mic} local />
-            <MediaTile
-              stream={view.remote}
-              name={partner}
-              camera={view.peerCamera && view.status === 'connected'}
-              mic={view.peerMic}
-              muted={muted}
-            />
-          </div>
-          {collapsed && (
-            <p className={styles.hint}>
-              Video hidden on this screen only. Your device settings are unchanged.
-            </p>
-          )}
-          <p className={styles.hint}>
-            {view.pending
-              ? 'Waiting for device permission…'
-              : 'Call audio and film volume are independent. Camera and microphone are optional.'}
-          </p>
-        </>
-      )}
-      {view.error && (
+
+      <div className={styles.tiles}>
+        <MediaTile
+          stream={activeView.local}
+          name={name}
+          camera={activeView.camera}
+          mic={activeView.mic}
+          local
+          status={activeView.camera || activeView.mic ? 'On air' : 'Quiet mode'}
+        />
+        <MediaTile
+          stream={activeView.remote}
+          name={partner}
+          camera={activeView.peerCamera && activeView.status === 'connected'}
+          mic={activeView.peerMic}
+          muted={muted}
+          status={partnerStatus}
+        />
+      </div>
+
+      <div className={styles.toolbar} role="group" aria-label="Voice and video controls">
+        <RippleButton
+          type="button"
+          className={`${styles.controlButton} ${activeView.mic ? styles.active : ''}`}
+          rippleColor="rgba(255,255,255,0.45)"
+          aria-label={activeView.mic ? 'Turn microphone off' : 'Turn microphone on'}
+          aria-pressed={activeView.mic}
+          title={activeView.mic ? 'Turn microphone off' : 'Turn microphone on'}
+          disabled={!connected || !!activeView.pending}
+          onClick={() => {
+            void client.current?.toggle('audio');
+          }}
+        >
+          {activeView.mic ? <LuMic /> : <LuMicOff />}
+          <span>{activeView.mic ? 'Mic' : 'Unmute'}</span>
+        </RippleButton>
+        <RippleButton
+          type="button"
+          className={`${styles.controlButton} ${activeView.camera ? styles.active : ''}`}
+          rippleColor="rgba(255,255,255,0.45)"
+          aria-label={activeView.camera ? 'Turn camera off' : 'Turn camera on'}
+          aria-pressed={activeView.camera}
+          title={activeView.camera ? 'Turn camera off' : 'Turn camera on'}
+          disabled={!connected || !!activeView.pending}
+          onClick={() => {
+            void client.current?.toggle('video');
+          }}
+        >
+          {activeView.camera ? <LuVideo /> : <LuVideoOff />}
+          <span>{activeView.camera ? 'Camera' : 'Start cam'}</span>
+        </RippleButton>
+        <RippleButton
+          type="button"
+          className={`${styles.controlButton} ${muted ? styles.warning : ''}`}
+          rippleColor="rgba(255,255,255,0.4)"
+          aria-label={muted ? 'Unmute partner' : 'Mute partner'}
+          aria-pressed={muted}
+          title={muted ? 'Unmute partner' : 'Mute partner'}
+          onClick={() => setMuted((value) => !value)}
+        >
+          {muted ? <LuVolumeX /> : <LuVolume2 />}
+          <span>{muted ? 'Partner muted' : 'Partner audio'}</span>
+        </RippleButton>
+      </div>
+
+      {activeView.error && (
         <p role="alert" className={styles.error}>
-          {view.error}
+          {activeView.error}
         </p>
       )}
     </section>
