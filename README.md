@@ -1,159 +1,112 @@
-# Turborepo starter
+# Mahoura Party
 
-This Turborepo starter is maintained by the Turborepo core team.
+**Mahoura Party** is a private watch-party project for watching videos together from separate locations. The first watch-party feature includes private two-person rooms, host-uploaded sequential movies, synchronized playback, live chat with typing indicators, and reactions.
 
-## Using this example
+The host uploads a video to the environment-specific media volume. Only authorized room members can stream it. Upload and share only media you have permission to share. See [Watch party](docs/watch-party.md) for the workflow, limits, and tests.
 
-Run the following command:
+## Stack
 
-```sh
-npx create-turbo@latest
+- **Monorepo**: pnpm workspaces + Turborepo
+- **Web**: Next.js, React, TypeScript
+- **API**: NestJS, TypeScript
+- **Data**: PostgreSQL 18 + Redis 8 (isolated development and production stacks)
+- **Realtime**: server-sent events (SSE) + HTTP commands, PostgreSQL room state
+- **Quality**: ESLint, Prettier, Husky, lint-staged, Commitlint
+- **Tests**: Vitest + Testing Library (web); Jest + Supertest (API)
+
+## Workspace
+
+```text
+apps/
+  web/    Next.js web application
+  api/    NestJS API
+packages/
+  ui/
+  eslint-config/
+  typescript-config/
+scripts/
+  snapshot.mjs
+docs/
+  development.md
 ```
 
-## What's inside?
+## Docker-first quick start
 
-This Turborepo includes the following packages/apps:
+Install Docker Desktop with Compose v2.32+ and start Docker Engine. Builds use the frozen lockfile. Generate local database and Redis credentials:
 
-### Apps and Packages
-
-- `docs`: a [Next.js](https://nextjs.org/) app
-- `web`: another [Next.js](https://nextjs.org/) app
-- `@repo/ui`: a stub React component library shared by both `web` and `docs` applications
-- `@repo/eslint-config`: `eslint` configurations (includes `@next/eslint-plugin-next` and `eslint-config-prettier`)
-- `@repo/typescript-config`: `tsconfig.json`s used throughout the monorepo
-
-Each package/app is 100% [TypeScript](https://www.typescriptlang.org/).
-
-### Utilities
-
-This Turborepo has some additional tools already setup for you:
-
-- [TypeScript](https://www.typescriptlang.org/) for static type checking
-- [ESLint](https://eslint.org/) for code linting
-- [Prettier](https://prettier.io) for code formatting
-
-### Build
-
-To build all apps and packages, run the following command:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo build
+```powershell
+pnpm docker:env
 ```
 
-Without global `turbo`, use your package manager:
+Development (first build and start):
 
-```sh
-cd my-turborepo
-npx turbo build
-pnpm exec turbo build
-pnpm exec turbo build
+```powershell
+pnpm docker:dev:up
 ```
 
-You can build a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
+Daily development with automatic source synchronization (run in a separate terminal):
 
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
-
-```sh
-turbo build --filter=docs
+```powershell
+pnpm docker:dev:watch
 ```
 
-Without global `turbo`:
+Useful development operations:
 
-```sh
-npx turbo build --filter=docs
-pnpm exec turbo build --filter=docs
-pnpm exec turbo build --filter=docs
+```powershell
+pnpm docker:dev:build   # rebuild images after dependency / Dockerfile changes
+pnpm docker:dev:up      # apply rebuilt images and start the stack
+pnpm docker:dev:logs    # follow web and API logs
+pnpm docker:dev:smoke   # container health / runtime smoke checks
+pnpm party:smoke dev    # authenticated room, upload, playback and signaling API flow
+pnpm party:smoke dev --mkv
+pnpm docker:dev:down    # stop containers; preserves database, Redis and media volumes
 ```
 
-### Develop
+Open http://localhost:3000, enter your name and create a room. Send the invitation link to your guest. Neither person needs a password. Keep the application on localhost or a private network accessible only to the two participants.
 
-To develop all apps and packages, run the following command:
+Production-mode build (separate images, containers, credentials and volumes; may run alongside development):
 
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo dev
+```powershell
+pnpm docker:prod:build
+pnpm docker:prod:up
+pnpm docker:prod:smoke
 ```
 
-Without global `turbo`, use your package manager:
+To share the production-mode app over the public internet without buying a domain or configuring router port forwarding, install and sign in to [Tailscale](https://tailscale.com/download), enable Funnel for your tailnet, then run:
 
-```sh
-cd my-turborepo
-npx turbo dev
-pnpm exec turbo dev
-pnpm exec turbo dev
+```powershell
+pnpm docker:prod:public
 ```
 
-You can develop a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
+The command prints a public HTTPS `*.ts.net` URL. Open that URL yourself, create the room there, then send the room's **Copy invite** link to your guest. Your guest only needs a browser; they do not need Tailscale. This is a self-hosted test deployment, not a high-availability production service.
 
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
+See [Docker operations](docs/docker.md) for ports, smoke checks, Tailscale setup, persistence, secrets and deployment limitations.
 
-```sh
-turbo dev --filter=web
+## Optional host-only development
+
+Install Node.js 24, use the pnpm version specified in `package.json`, then:
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm dev
 ```
 
-Without global `turbo`:
+The host-only UI runs on http://localhost:3000 and the API on http://localhost:3001. Stop the Docker development stack first. Without database configuration, API liveness works but readiness returns 503. Watch parties require configured PostgreSQL and API_INTERNAL_URL; Docker is the supported end-to-end development path.
 
-```sh
-npx turbo dev --filter=web
-pnpm exec turbo dev --filter=web
-pnpm exec turbo dev --filter=web
+## Checks
+
+```powershell
+pnpm verify        # format + lint + types + unit + API E2E + build
+pnpm test          # web and API unit tests
+pnpm test:e2e:api  # NestJS HTTP E2E tests (no browser download)
+pnpm test:coverage
+pnpm snapshot      # ZIP source for review, in exports/
 ```
 
-### Remote Caching
+Browser-based E2E with Playwright is **temporarily disabled** because the browser binary could not be downloaded in the current environment. Its package may still be present, but CI does not use it.
 
-> [!TIP]
-> Vercel Remote Cache is free for all plans. Get started today at [vercel.com](https://vercel.com/signup?utm_source=remote-cache-sdk&utm_campaign=free_remote_cache).
+For Git Flow, Conventional Commits, test strategy, CI details and snapshot security notes, see [Development workflow](docs/development.md).
 
-Turborepo can use a technique known as [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching) to share cache artifacts across machines, enabling you to share build caches with your team and CI/CD pipelines.
+## Multi-participant rooms
 
-By default, Turborepo will cache locally. To enable Remote Caching you will need an account with Vercel. If you don't have an account you can [create one](https://vercel.com/signup?utm_source=turborepo-examples), then enter the following commands:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo login
-```
-
-Without global `turbo`, use your package manager:
-
-```sh
-cd my-turborepo
-npx turbo login
-pnpm exec turbo login
-pnpm exec turbo login
-```
-
-This will authenticate the Turborepo CLI with your [Vercel account](https://vercel.com/docs/concepts/personal-accounts/overview).
-
-Next, you can link your Turborepo to your Remote Cache by running the following command from the root of your Turborepo:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
-
-```sh
-turbo link
-```
-
-Without global `turbo`:
-
-```sh
-npx turbo link
-pnpm exec turbo link
-pnpm exec turbo link
-```
-
-## Useful Links
-
-Learn more about the power of Turborepo:
-
-- [Tasks](https://turborepo.dev/docs/crafting-your-repository/running-tasks)
-- [Caching](https://turborepo.dev/docs/crafting-your-repository/caching)
-- [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching)
-- [Filtering](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters)
-- [Configuration Options](https://turborepo.dev/docs/reference/configuration)
-- [CLI Usage](https://turborepo.dev/docs/reference/command-line-reference)
+MaHoura supports private watch rooms with up to 8 participants, owner/moderator/participant roles, revocable usage-limited invitations, participant management, and Redis-backed cross-instance SSE notifications. Group audio/video is not enabled yet; the existing WebRTC call remains 1:1 until the SFU/media-server phase. See [Phase 2 — Multi-participant rooms](docs/phase-2-multi-participant.md).

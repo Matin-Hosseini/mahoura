@@ -1,0 +1,142 @@
+import { createRef } from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CinemaPlayer } from './cinema-player';
+
+beforeEach(() => {
+  window.localStorage.setItem('mahoura:ambient-light', 'on');
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  window.localStorage.removeItem('mahoura:ambient-light');
+});
+
+function setup(host = true, playing = false, blocked = false) {
+  const video = createRef<HTMLVideoElement>();
+  const onControl = vi.fn();
+  const onVolume = vi.fn();
+  const onUnlock = vi.fn();
+  const onNext = vi.fn();
+  render(
+    <CinemaPlayer
+      video={video}
+      src="/video?v=1"
+      title="Test film"
+      host={host}
+      playing={playing}
+      disabled={false}
+      blocked={blocked}
+      volume={0.75}
+      muted={false}
+      canNext
+      onControl={onControl}
+      onVolume={onVolume}
+      onUnlock={onUnlock}
+      onNext={onNext}
+      onSync={vi.fn()}
+      onError={vi.fn()}
+    />,
+  );
+  const element = video.current;
+  if (!element) throw new Error('Video element was not mounted.');
+  Object.defineProperty(element, 'duration', { configurable: true, value: 120 });
+  element.currentTime = 20;
+  fireEvent.loadedMetadata(element);
+  return { onControl, onVolume, onUnlock, onNext, element };
+}
+
+describe('CinemaPlayer', () => {
+  it('sends host playback, seek and skip commands to the room', () => {
+    const { onControl, onNext } = setup();
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(onControl).toHaveBeenLastCalledWith(true, undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Forward 10 seconds' }));
+    expect(onControl).toHaveBeenLastCalledWith(false, 30);
+    const seek = screen.getByRole('slider', { name: 'Seek position' });
+    fireEvent.keyDown(seek, { key: 'ArrowRight' });
+    fireEvent.change(seek, { target: { value: '55' } });
+    expect(onControl).toHaveBeenCalledTimes(2);
+    fireEvent.keyUp(seek, { key: 'ArrowRight' });
+    expect(onControl).toHaveBeenLastCalledWith(false, 55);
+    fireEvent.click(screen.getByRole('button', { name: 'Next film' }));
+    expect(onNext).toHaveBeenCalledOnce();
+  });
+
+  it('lets the guest play, seek, jump and select the next film', () => {
+    const { onControl, onVolume, onNext } = setup(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(onControl).toHaveBeenLastCalledWith(true, undefined);
+    fireEvent.change(screen.getByRole('slider', { name: 'Seek position' }), {
+      target: { value: '55' },
+    });
+    expect(onControl).toHaveBeenLastCalledWith(false, 55);
+    fireEvent.keyDown(screen.getByRole('region', { name: 'Video player: Test film' }), {
+      key: 'ArrowRight',
+    });
+    expect(onControl).toHaveBeenLastCalledWith(false, 30);
+    fireEvent.click(screen.getByRole('button', { name: 'Next film' }));
+    expect(onNext).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+    expect(onVolume).toHaveBeenCalledWith(0.75, true);
+  });
+
+  it('lets the guest pause shared playback even when local autoplay is blocked', () => {
+    const { onControl, onUnlock } = setup(false, true, true);
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(onControl).toHaveBeenLastCalledWith(false, undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Enable playback / sound' }));
+    expect(onUnlock).toHaveBeenCalledOnce();
+  });
+
+  it('toggles ambient lighting locally and saves the preference', () => {
+    const { onControl } = setup(false);
+    const button = screen.getByRole('button', { name: 'Ambient lighting' });
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    expect(window.localStorage.getItem('mahoura:ambient-light')).toBe('off');
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    expect(onControl).not.toHaveBeenCalled();
+  });
+  it('changes skip interval locally and restores focus after closing settings', () => {
+    const { onControl } = setup(false);
+    const settings = screen.getByRole('button', { name: 'Player settings' });
+    fireEvent.click(settings);
+    fireEvent.change(screen.getByLabelText('Skip interval'), { target: { value: '30' } });
+    expect(onControl).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close player settings' }));
+    expect(settings).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Forward 30 seconds' }));
+    expect(onControl).toHaveBeenLastCalledWith(false, 50);
+  });
+
+  it('loads, delays and hides a local subtitle without sending playback commands', async () => {
+    const { onControl, element } = setup(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
+    const text = '1\n00:00:19,000 --> 00:00:21,000\nسلام MaHoura';
+    const file = new File([text], 'persian.srt');
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: async () => new TextEncoder().encode(text).buffer,
+    });
+    fireEvent.change(screen.getByLabelText('Choose subtitle file (.srt, .vtt)'), {
+      target: { files: [file] },
+    });
+    await screen.findByText('persian.srt');
+    fireEvent.click(screen.getByRole('button', { name: 'Show subtitles later' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close player settings' }));
+    expect(screen.getByText('سلام MaHoura')).toBeVisible();
+    element.currentTime = 21;
+    fireEvent.seeked(element);
+    expect(screen.getByText('سلام MaHoura')).toBeVisible();
+    element.currentTime = 21.5;
+    fireEvent.seeked(element);
+    expect(screen.queryByText('سلام MaHoura')).not.toBeInTheDocument();
+    element.currentTime = 20;
+    fireEvent.seeked(element);
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
+    expect(screen.queryByText('سلام MaHoura')).not.toBeInTheDocument();
+    expect(onControl).not.toHaveBeenCalled();
+  });
+});

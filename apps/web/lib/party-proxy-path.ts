@@ -1,0 +1,23 @@
+const roomId = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+
+const roomRoutes = [
+  'join',
+  'events',
+  'video',
+  'playback',
+  'chat',
+  'reaction',
+  'typing',
+  'presence',
+  'call',
+  'leave',
+  `queue(?:/(?:select|move|${roomId}))?`,
+  `invites(?:/${roomId})?`,
+  `participants/${roomId}(?:/role)?`,
+].join('|');
+
+const allowedPartyProxyPath = new RegExp(`^rooms(?:/${roomId}(?:/(?:${roomRoutes}))?)?$`);
+
+export function isAllowedPartyProxyPath(path: string): boolean {
+  return allowedPartyProxyPath.test(path);
+}

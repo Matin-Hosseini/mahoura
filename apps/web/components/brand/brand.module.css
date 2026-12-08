@@ -1,0 +1,32 @@
+.mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  width: fit-content;
+  color: var(--brand-text);
+  font-family: var(--font-cinema-display);
+  font-size: 23px;
+  font-weight: 720;
+  letter-spacing: -0.055em;
+  line-height: 1;
+  text-decoration: none;
+}
+.mark img {
+  flex: none;
+  object-fit: contain;
+}
+.mark:focus-visible {
+  outline: 2px solid var(--brand-focus);
+  outline-offset: 5px;
+  border-radius: var(--brand-radius-sm);
+}
+.dot {
+  color: var(--brand-accent);
+}
+.artwork {
+  display: block;
+  width: min(154px, 42%);
+  height: auto;
+  margin-inline: auto;
+  object-fit: contain;
+}
