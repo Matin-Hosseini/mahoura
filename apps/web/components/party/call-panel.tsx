@@ -117,12 +117,6 @@ export function CallPanel({ path, host, name, partner, partnerJoined, connected 
   const [muted, setMuted] = useState(false);
 
   useEffect(() => {
-    if (!connected) {
-      client.current?.stop('', false);
-      client.current = null;
-      started.current = false;
-      return;
-    }
     if (started.current) return;
     const call = new CallClient(`${path}/call`, host, setView);
     client.current = call;
@@ -133,11 +127,11 @@ export function CallPanel({ path, host, name, partner, partnerJoined, connected 
       if (client.current === call) client.current = null;
       started.current = false;
     };
-  }, [connected, host, path]);
+  }, [host, path]);
 
-  // Keep the rendered state in sync with room connectivity without setting
-  // React state from inside an effect. The client is stopped silently on disconnect.
-  const activeView = connected ? view : emptyCall;
+  // The call has its own signaling transport and lease. A transient SSE room
+  // reconnect must never tear down a healthy peer connection or local devices.
+  const activeView = view;
   const participantCount = 1 + Number(partnerJoined);
   const partnerStatus = !partnerJoined
     ? 'Not in the room yet'
@@ -199,7 +193,7 @@ export function CallPanel({ path, host, name, partner, partnerJoined, connected 
           aria-label={activeView.mic ? 'Turn microphone off' : 'Turn microphone on'}
           aria-pressed={activeView.mic}
           title={activeView.mic ? 'Turn microphone off' : 'Turn microphone on'}
-          disabled={!connected || !!activeView.pending}
+          disabled={!!activeView.pending}
           onClick={() => {
             void client.current?.toggle('audio');
           }}
@@ -214,7 +208,7 @@ export function CallPanel({ path, host, name, partner, partnerJoined, connected 
           aria-label={activeView.camera ? 'Turn camera off' : 'Turn camera on'}
           aria-pressed={activeView.camera}
           title={activeView.camera ? 'Turn camera off' : 'Turn camera on'}
-          disabled={!connected || !!activeView.pending}
+          disabled={!!activeView.pending}
           onClick={() => {
             void client.current?.toggle('video');
           }}

@@ -50,6 +50,7 @@ type Room = {
   video_fingerprint: string | null;
   video_conversion: 'ready' | 'failed' | null;
   video_version: number;
+  playback_revision: number;
   video_completed: boolean;
   video_size: string;
   uploaded: string;
@@ -129,6 +130,22 @@ export class PartyService implements OnModuleDestroy {
     }
   }
 
+  private async readOnlyTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    if (!this.pool) throw new ServiceUnavailableException('Party database is not configured.');
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const result = await work(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   private async ready() {
     this.schema ??= this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(820031)');
@@ -184,8 +201,8 @@ export class PartyService implements OnModuleDestroy {
     ]);
   }
 
-  private checkVersion(room: Room, version: unknown) {
-    if (version !== undefined && integer(version, 0, 2_147_483_647) !== room.video_version)
+  private checkVersion(room: Room, version: number) {
+    if (version !== room.video_version)
       throw new ConflictException('The film has changed. Refresh and try again.');
   }
 
@@ -302,9 +319,10 @@ export class PartyService implements OnModuleDestroy {
 
   async snapshot(id: string, secret: unknown) {
     await this.ready();
-    const state = await this.transaction(async (client) => {
-      // The row lock serializes the state and event history with room mutations.
-      const room = await this.room(client, id, true);
+    const state = await this.readOnlyTransaction(async (client) => {
+      // A repeatable-read snapshot keeps the room and related rows consistent
+      // without taking a write-blocking row lock for every SSE refresh.
+      const room = await this.room(client, id);
       const role = this.role(room, secret);
       const chat = await client.query<EventRow>(
         "SELECT id, role, content, created_at FROM party_events WHERE room_id=$1 AND kind='chat' ORDER BY id DESC LIMIT 100",
@@ -355,6 +373,7 @@ export class PartyService implements OnModuleDestroy {
           playing: room.playing,
           position: room.position,
           changedAt: room.changed_at.getTime(),
+          revision: room.playback_revision,
         },
         chat: chat.rows.reverse(),
         reactions: recent.rows.reverse(),
@@ -547,7 +566,8 @@ export class PartyService implements OnModuleDestroy {
         `UPDATE party_rooms SET active_media_id=$2, video_name=$3, video_type=$4,
           video_fingerprint=$5, video_size=$6, uploaded=$6, video_conversion=NULL,
           video_completed=false, video_version=video_version+1, playing=false, position=0,
-          changed_at=clock_timestamp(), revision=revision+1 WHERE id=$1`,
+          changed_at=clock_timestamp(), revision=revision+1,
+          playback_revision=playback_revision+1 WHERE id=$1`,
         [id, film.id, film.name, film.type, film.fingerprint, film.size],
       );
       await client.query('DELETE FROM party_queue WHERE id=$1', [film.id]);
@@ -591,7 +611,8 @@ export class PartyService implements OnModuleDestroy {
          SET video_name=$2, video_size=$3, video_type=$4, video_fingerprint=$5,
              uploaded=0, video_conversion=NULL, video_completed=false, active_media_id=NULL,
              video_version=video_version+1, playing=false, position=0,
-             changed_at=clock_timestamp(), revision=revision+1
+             changed_at=clock_timestamp(), revision=revision+1,
+             playback_revision=playback_revision+1
          WHERE id=$1`,
         [id, name, size, type, fingerprint],
       );
@@ -602,7 +623,7 @@ export class PartyService implements OnModuleDestroy {
     return this.snapshot(id, secret);
   }
 
-  async upload(id: string, secret: unknown, offset: number, bytes: Buffer, version?: number) {
+  async upload(id: string, secret: unknown, offset: number, bytes: Buffer, version: number) {
     integer(offset, 0, MAX_VIDEO_BYTES);
     if (!bytes.length || bytes.length > CHUNK_BYTES)
       throw new BadRequestException('Invalid chunk length.');
@@ -634,7 +655,7 @@ export class PartyService implements OnModuleDestroy {
     return { uploaded: result.uploaded };
   }
 
-  async media(id: string, secret: unknown, version?: number) {
+  async media(id: string, secret: unknown, version: number) {
     await this.ready();
     return this.transaction(async (client) => {
       const room = await this.room(client, id);
@@ -649,6 +670,7 @@ export class PartyService implements OnModuleDestroy {
 
   async control(id: string, secret: unknown, body: Record<string, unknown>) {
     const state = playback(body.position, body.playing);
+    const expectedPlaybackRevision = integer(body.expectedPlaybackRevision, 0, 2_147_483_647);
     const completed = body.completed ?? false;
     if (typeof completed !== 'boolean' || (completed && state.playing))
       throw new BadRequestException('Invalid video completion state.');
@@ -658,14 +680,19 @@ export class PartyService implements OnModuleDestroy {
       this.role(room, secret);
       this.checkVersion(room, integer(body.version, 0, 2_147_483_647));
       if (!videoReady(room)) throw new ConflictException('Video is not ready.');
-      await client.query(
+      if (expectedPlaybackRevision !== room.playback_revision)
+        throw new ConflictException('Playback changed elsewhere. Refresh and try again.');
+      const updated = await client.query(
         `UPDATE party_rooms
          SET position=$2, playing=$3,
              video_completed=$4,
-             changed_at=clock_timestamp(), revision=revision+1
-         WHERE id=$1`,
-        [id, state.position, state.playing, completed],
+             changed_at=clock_timestamp(), revision=revision+1,
+             playback_revision=playback_revision+1
+         WHERE id=$1 AND playback_revision=$5`,
+        [id, state.position, state.playing, completed, expectedPlaybackRevision],
       );
+      if (updated.rowCount !== 1)
+        throw new ConflictException('Playback changed elsewhere. Refresh and try again.');
     });
     this.notify(id);
     return this.snapshot(id, secret);
@@ -676,7 +703,8 @@ export class PartyService implements OnModuleDestroy {
     return this.transaction(async (client) => {
       const room = await this.room(client, id, true);
       const role = this.role(room, secret);
-      return { ...this.calls.exchange(id, role, body), iceServers: callIceServers() };
+      const exchange = this.calls.exchange(id, role, body);
+      return { ...exchange, ...callIceServers(id, body.session as string) };
     });
   }
 

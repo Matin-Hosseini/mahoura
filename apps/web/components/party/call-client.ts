@@ -5,10 +5,16 @@ type Kind = 'audio' | 'video';
 type Signal = {
   mic: boolean;
   camera: boolean;
+  restartRequested: boolean;
   description: RTCSessionDescriptionInit | null;
   candidates: RTCIceCandidateInit[];
 };
-type Exchange = { pair: string | null; peer: Signal | null; iceServers: RTCIceServer[] };
+type Exchange = {
+  pair: string | null;
+  peer: Signal | null;
+  iceServers: RTCIceServer[];
+  iceTransportPolicy?: RTCIceTransportPolicy;
+};
 export type CallView = {
   status: CallStatus;
   mic: boolean;
@@ -43,10 +49,18 @@ export class CallClient {
   private description: RTCSessionDescriptionInit | null = null;
   private candidates: RTCIceCandidateInit[] = [];
   private remoteCandidates = new Set<string>();
+  private remoteDescriptionKey: string | null = null;
   private tracks: Partial<Record<Kind, MediaStreamTrack>> = {};
   private lastSuccess = Date.now();
   private connectingSince = 0;
   private disconnectSince = 0;
+  private restartRequested = false;
+  private restartInFlight = false;
+  private restartAttempts = 0;
+  private lastRestartAt = 0;
+  private pollDelay = 850;
+  private latestIceServers: RTCIceServer[] = [];
+  private iceTransportPolicy: RTCIceTransportPolicy = 'all';
 
   constructor(
     private readonly path: string,
@@ -81,6 +95,7 @@ export class CallClient {
         pair: this.pair,
         mic: this.state.mic,
         camera: this.state.camera,
+        restartRequested: this.restartRequested,
         description: this.description,
         candidates: this.candidates,
       }),
@@ -99,13 +114,30 @@ export class CallClient {
 
   private async poll() {
     if (this.closed) return;
-    let next = 850;
+    let next = this.pollDelay;
     try {
       const reply = await this.request();
       if (this.closed) return;
       this.lastSuccess = Date.now();
+      this.pollDelay = 850;
+      next = this.pollDelay + Math.floor(Math.random() * 250);
+      this.restartRequested = false;
+      this.latestIceServers = reply.iceServers;
+      this.iceTransportPolicy = reply.iceTransportPolicy ?? 'all';
       await this.receive(reply);
       if (this.closed) return;
+      if (this.host && reply.peer?.restartRequested && this.pc) void this.restartIce(this.pc);
+      const peer = this.pc;
+      if (
+        peer &&
+        (peer.connectionState === 'failed' ||
+          (peer.connectionState === 'disconnected' &&
+            this.disconnectSince &&
+            Date.now() - this.disconnectSince > 8_000))
+      ) {
+        if (this.host) void this.restartIce(peer);
+        else this.restartRequested = true;
+      }
       this.update({
         peerMic: !!reply.peer?.mic,
         peerCamera: !!reply.peer?.camera,
@@ -113,25 +145,28 @@ export class CallClient {
           ? 'waiting'
           : this.pc?.connectionState === 'connected'
             ? 'connected'
-            : this.pc?.connectionState === 'disconnected'
+            : this.pc?.connectionState === 'disconnected' || this.pc?.connectionState === 'failed'
               ? 'reconnecting'
               : 'connecting',
       });
       if (
         this.pc &&
         this.pc.connectionState !== 'connected' &&
-        ((this.disconnectSince && Date.now() - this.disconnectSince > 20_000) ||
-          (!this.disconnectSince && Date.now() - this.connectingSince > 35_000))
+        ((this.disconnectSince && Date.now() - this.disconnectSince > 35_000) ||
+          (!this.disconnectSince && Date.now() - this.connectingSince > 45_000))
       ) {
-        this.stop('Could not establish the call. Try again; some networks require a TURN relay.');
+        this.stop('The call could not reconnect. Check your network and try again.');
       }
     } catch {
       if (this.closed) return;
-      if (Date.now() - this.lastSuccess > 18_000) {
-        this.stop('Call connection was lost. Your microphone and camera are off.');
+      if (Date.now() - this.lastSuccess > 35_000) {
+        this.stop('Signaling could not be restored. Your microphone and camera are off.');
       } else {
-        this.update({ status: 'reconnecting' });
-        next = 1500;
+        this.update({
+          status: this.pc?.connectionState === 'connected' ? 'connected' : 'reconnecting',
+        });
+        this.pollDelay = Math.min(8_000, Math.round(this.pollDelay * 1.6));
+        next = this.pollDelay + Math.floor(Math.random() * 250);
       }
     } finally {
       if (!this.closed) this.timer = setTimeout(() => void this.poll(), next);
@@ -145,7 +180,11 @@ export class CallClient {
     this.description = null;
     this.candidates = [];
     this.remoteCandidates.clear();
+    this.remoteDescriptionKey = null;
     this.disconnectSince = 0;
+    this.restartRequested = false;
+    this.restartAttempts = 0;
+    this.lastRestartAt = 0;
     this.update({ remote: null, peerMic: false, peerCamera: false });
   }
 
@@ -161,10 +200,13 @@ export class CallClient {
     if (!pc || !reply.peer || !this.current(pc)) return;
     try {
       const remote = reply.peer.description;
-      if (remote && !pc.remoteDescription) {
+      const remoteKey = remote ? `${remote.type}:${remote.sdp}` : null;
+      if (remote && remoteKey !== this.remoteDescriptionKey) {
         if (remote.type !== (this.host ? 'answer' : 'offer')) throw new Error('Unexpected signal');
         await pc.setRemoteDescription(remote);
         if (!this.current(pc)) return;
+        this.remoteDescriptionKey = remoteKey;
+        this.remoteCandidates.clear();
         if (!this.host) {
           for (const transceiver of pc.getTransceivers()) transceiver.direction = 'sendrecv';
           await this.attachTracks(pc);
@@ -172,7 +214,8 @@ export class CallClient {
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           if (!this.current(pc)) return;
-          this.description = answer;
+          this.description = pc.localDescription ?? answer;
+          this.restartRequested = false;
         }
       }
       if (!pc.remoteDescription) return;
@@ -190,7 +233,11 @@ export class CallClient {
 
   private async createPeer(iceServers: RTCIceServer[]) {
     try {
-      const pc = new RTCPeerConnection({ iceServers });
+      this.latestIceServers = iceServers;
+      const pc = new RTCPeerConnection({
+        iceServers,
+        iceTransportPolicy: this.iceTransportPolicy,
+      });
       this.pc = pc;
       this.connectingSince = Date.now();
       const remote = new MediaStream();
@@ -207,9 +254,14 @@ export class CallClient {
       pc.onconnectionstatechange = () => {
         if (!this.current(pc)) return;
         if (pc.connectionState === 'failed') {
-          this.stop('Call could not connect. Try again; a TURN relay may be needed.');
+          if (this.host) void this.restartIce(pc);
+          else {
+            this.restartRequested = true;
+            this.update({ status: 'reconnecting' });
+          }
         } else if (pc.connectionState === 'connected') {
           this.disconnectSince = 0;
+          this.restartAttempts = 0;
           this.update({ status: 'connected' });
         } else if (pc.connectionState === 'disconnected') {
           this.disconnectSince ||= Date.now();
@@ -227,6 +279,45 @@ export class CallClient {
       }
     } catch {
       this.stop('Unable to start WebRTC on this device. Check your browser and try again.');
+    }
+  }
+
+  private async restartIce(pc: RTCPeerConnection) {
+    if (!this.current(pc) || this.restartInFlight) return;
+    if (!this.host) {
+      this.restartRequested = true;
+      this.update({ status: 'reconnecting' });
+      return;
+    }
+    if (pc.signalingState !== 'stable') return;
+    const now = Date.now();
+    if (this.lastRestartAt && now - this.lastRestartAt < 8_000) return;
+    if (this.restartAttempts >= 2 && now - this.lastRestartAt < 60_000) return;
+
+    this.restartInFlight = true;
+    this.restartAttempts += 1;
+    this.lastRestartAt = now;
+    this.candidates = [];
+    this.description = null;
+    this.disconnectSince = 0;
+    this.connectingSince = now;
+    this.update({ status: 'reconnecting' });
+    try {
+      pc.setConfiguration({
+        iceServers: this.latestIceServers,
+        iceTransportPolicy: this.iceTransportPolicy,
+      });
+      pc.restartIce();
+      const offer = await pc.createOffer({ iceRestart: true });
+      if (!this.current(pc)) return;
+      await pc.setLocalDescription(offer);
+      if (!this.current(pc)) return;
+      this.description = pc.localDescription ?? offer;
+    } catch {
+      if (this.current(pc) && this.restartAttempts >= 2)
+        this.stop('The network connection could not be recovered. Try again.');
+    } finally {
+      this.restartInFlight = false;
     }
   }
 

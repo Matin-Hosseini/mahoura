@@ -24,7 +24,7 @@ export type Snapshot = {
     failed: boolean;
   } | null;
   queue: { id: string; name: string; type: string; size: number; uploaded: number }[];
-  playback: { playing: boolean; position: number; changedAt: number };
+  playback: { playing: boolean; position: number; changedAt: number; revision: number };
   chat: PartyEvent[];
   reactions: PartyEvent[];
   typing: { host: boolean; guest: boolean };
@@ -39,6 +39,17 @@ export function videoType(name: string) {
 }
 export const chunkSize = 4 * 1024 * 1024;
 export const roomPath = (id: string) => `/api/party/rooms/${id}`;
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 export async function api<T>(
   path: string,
   method = 'GET',
@@ -61,7 +72,7 @@ export async function api<T>(
     } catch {
       /* Proxy errors may not be JSON. */
     }
-    throw new Error(message);
+    throw new ApiError(message, response.status);
   }
   return (await response.json()) as T;
 }

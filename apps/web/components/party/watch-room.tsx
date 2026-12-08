@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { LuArrowRight, LuCheck, LuCopy, LuFilm, LuLogOut, LuSend, LuUpload } from 'react-icons/lu';
 import {
   api,
+  ApiError,
   chunkSize,
   emojis,
   roomPath,
@@ -410,6 +411,7 @@ export function WatchRoom({ id }: { id: string }) {
         position: next,
         completed,
         version,
+        expectedPlaybackRevision: state.playback.revision,
       });
       accept(updated);
       const first = updated.queue?.[0];
@@ -429,7 +431,16 @@ export function WatchRoom({ id }: { id: string }) {
         );
       }
     } catch (error) {
-      report(error);
+      if (error instanceof ApiError && error.status === 409) {
+        try {
+          accept(await api<Snapshot>(path));
+          setError('The room changed while your command was being sent. Latest state restored.');
+        } catch (refreshError) {
+          report(refreshError);
+        }
+      } else {
+        report(error);
+      }
     } finally {
       command.current = false;
       setBusy(false);
@@ -832,7 +843,7 @@ export function WatchRoom({ id }: { id: string }) {
 
         <aside className={styles.sidebar} aria-label="Room companion">
           <CallPanel
-            key={`${id}:${snapshot.role}:${connected ? 'connected' : 'disconnected'}`}
+            key={`${id}:${snapshot.role}`}
             path={path}
             host={host}
             name={host ? snapshot.hostName : (snapshot.guestName ?? 'Guest')}

@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { validId, type Role } from './party.protocol';
 
 export const CALL_LEASE_MS = 45_000;
@@ -11,6 +11,7 @@ type Participant = {
   expires: number;
   mic: boolean;
   camera: boolean;
+  restartRequested: boolean;
   description: Description | null;
   candidates: Candidate[];
 };
@@ -70,6 +71,7 @@ export class PartyCall {
       if (participant) {
         participant.description = null;
         participant.candidates = [];
+        participant.restartRequested = false;
       }
     }
   }
@@ -113,6 +115,7 @@ export class PartyCall {
     if (
       typeof body.mic !== 'boolean' ||
       typeof body.camera !== 'boolean' ||
+      (body.restartRequested !== undefined && typeof body.restartRequested !== 'boolean') ||
       !(body.pair === null || (typeof body.pair === 'string' && validId(body.pair)))
     )
       return invalid();
@@ -132,6 +135,7 @@ export class PartyCall {
         expires: now + CALL_LEASE_MS,
         mic: false,
         camera: false,
+        restartRequested: false,
         description: null,
         candidates: [],
       };
@@ -141,6 +145,7 @@ export class PartyCall {
     participant.expires = now + CALL_LEASE_MS;
     participant.mic = body.mic;
     participant.camera = body.camera;
+    participant.restartRequested = body.restartRequested === true;
     if (call.pair && body.pair === call.pair) {
       participant.description = sdp;
       participant.candidates = ice;
@@ -152,6 +157,7 @@ export class PartyCall {
         ? {
             mic: peer.mic,
             camera: peer.camera,
+            restartRequested: peer.restartRequested,
             description: peer.description,
             candidates: peer.candidates,
           }
@@ -171,15 +177,41 @@ export class PartyCall {
 }
 
 // TURN credentials are intentionally delivered only to authenticated room members.
-export function callIceServers() {
-  const stun = process.env.PARTY_CALL_STUN_URL ?? 'stun:stun.l.google.com:19302';
-  const servers: { urls: string; username?: string; credential?: string }[] = [];
-  if (stun) servers.push({ urls: stun });
+// When a shared secret is configured, issue Coturn REST API credentials with a
+// bounded lifetime instead of exposing a reusable static TURN password.
+export function callIceServers(roomId: string, sessionId: string, now = Date.now()) {
+  const stun = (process.env.PARTY_CALL_STUN_URL ?? 'stun:stun.l.google.com:19302')
+    .split(',')
+    .map((url) => url.trim())
+    .filter(Boolean);
+  const servers: { urls: string[]; username?: string; credential?: string }[] = [];
+  if (stun.length) servers.push({ urls: stun });
   const {
     PARTY_CALL_TURN_URL: urls,
     PARTY_CALL_TURN_USERNAME: username,
     PARTY_CALL_TURN_PASSWORD: credential,
+    PARTY_CALL_TURN_SECRET: sharedSecret,
   } = process.env;
-  if (urls && username && credential) servers.push({ urls, username, credential });
-  return servers;
+  const turnUrls = (urls ?? '')
+    .split(',')
+    .map((url) => url.trim())
+    .filter(Boolean);
+  if (turnUrls.length && sharedSecret) {
+    if (sharedSecret.length < 32)
+      throw new Error('PARTY_CALL_TURN_SECRET must contain at least 32 characters.');
+    const configuredTtl = Number(process.env.PARTY_CALL_TURN_TTL_SECONDS ?? 3600);
+    if (!Number.isSafeInteger(configuredTtl) || configuredTtl < 60 || configuredTtl > 86_400)
+      throw new Error('PARTY_CALL_TURN_TTL_SECONDS must be an integer from 60 to 86400.');
+    const turnUsername = `${Math.floor(now / 1000) + configuredTtl}:${roomId}:${sessionId}`;
+    const turnCredential = createHmac('sha1', sharedSecret).update(turnUsername).digest('base64');
+    servers.push({ urls: turnUrls, username: turnUsername, credential: turnCredential });
+  } else if (turnUrls.length && username && credential) {
+    // Backward compatibility for existing deployments. Prefer the shared-secret
+    // mode above because these static credentials are reusable until rotated.
+    servers.push({ urls: turnUrls, username, credential });
+  }
+
+  const configuredPolicy = process.env.PARTY_CALL_ICE_TRANSPORT_POLICY;
+  const iceTransportPolicy = configuredPolicy === 'relay' ? 'relay' : 'all';
+  return { iceServers: servers, iceTransportPolicy };
 }
