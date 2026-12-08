@@ -6,10 +6,16 @@ export const MAX_VIDEO_BYTES = 5 * 1024 ** 3;
 export const ROOM_HOURS = 24;
 export const reactions = ['❤️', '😂', '😍', '😮', '👏', '🥺'] as const;
 export type Role = 'host' | 'guest';
+export type ParticipantRole = 'owner' | 'moderator' | 'participant';
+export const DEFAULT_MAX_PARTICIPANTS = 8;
+export const MIN_MAX_PARTICIPANTS = 2;
+export const MAX_MAX_PARTICIPANTS = 8;
 export const token = () => randomBytes(32).toString('base64url');
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export const inviteFor = (host: string) =>
   createHash('sha256').update(`mahoura-invite-v1:${host}`).digest('base64url');
+export const participantRole = (role: ParticipantRole): Role =>
+  role === 'owner' ? 'host' : 'guest';
 export const validToken = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
 export const validId = (value: string) =>
@@ -53,4 +59,9 @@ export function playback(value: unknown, playing: unknown) {
     throw new BadRequestException('Invalid playback state.');
   }
   return { position: value, playing };
+}
+
+export function roomCapacity(value: unknown): number {
+  if (value === undefined) return DEFAULT_MAX_PARTICIPANTS;
+  return integer(value, MIN_MAX_PARTICIPANTS, MAX_MAX_PARTICIPANTS);
 }
