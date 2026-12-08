@@ -38,6 +38,16 @@ async function call(
   return response;
 }
 const json = async (path, options) => (await call(path, options)).json();
+async function playbackCommand(session, payload, { status = 200, expectedRevision } = {}) {
+  const revision = expectedRevision ?? (await json(room, { cookie: session })).playback.revision;
+  const response = await call(`${room}/playback`, {
+    method: 'POST',
+    cookie: session,
+    json: { ...payload, expectedPlaybackRevision: revision },
+    status,
+  });
+  return status === 200 ? response.json() : response;
+}
 const cookie = (response) => {
   const value = response.headers.get('set-cookie');
   assert(
@@ -101,6 +111,7 @@ try {
     pair: null,
     mic: false,
     camera: false,
+    restartRequested: false,
     description: null,
     candidates: [],
   };
@@ -117,6 +128,16 @@ try {
     (await exchange(guest, { ...guestSignal, pair: paired.pair })).peer.description,
     offer,
   );
+  await exchange(guest, { ...guestSignal, pair: paired.pair, restartRequested: true });
+  assert.equal(
+    (await exchange(host, { ...hostSignal, pair: paired.pair })).peer.restartRequested,
+    true,
+  );
+  await exchange(host, { ...hostSignal, pair: paired.pair, restartRequested: false });
+  assert.equal(
+    (await exchange(guest, { ...guestSignal, pair: paired.pair })).peer.restartRequested,
+    false,
+  );
   await call(callPath, {
     method: 'POST',
     cookie: host,
@@ -127,23 +148,18 @@ try {
   assert.equal((await exchange(host, hostSignal)).peer, null);
   await exchange(host, { session: hostSignal.session, leave: true });
   assert.deepEqual((await json(room, { cookie: host })).call, { host: false, guest: false });
-  console.log(`${mode}: authenticated call signaling, pairing and leave OK.`);
+  console.log(`${mode}: authenticated call signaling, ICE-restart requests, pairing and leave OK.`);
 
   await call(`${room}/join`, {
     method: 'POST',
     json: { invite: initial.invite, name: 'Third person' },
     status: 409,
   });
-  await call(`${room}/video`, { status: 401 });
+  await call(`${room}/video?v=0`, { status: 401 });
+  await playbackCommand(guest, { playing: true, position: 0, version: 0 }, { status: 409 });
   await call(`${room}/playback`, {
     method: 'POST',
-    cookie: guest,
-    json: { playing: true, position: 0, version: 0 },
-    status: 409,
-  });
-  await call(`${room}/playback`, {
-    method: 'POST',
-    json: { playing: true, position: 0, version: 0 },
+    json: { playing: true, position: 0, version: 0, expectedPlaybackRevision: 0 },
     status: 401,
   });
   await call(room, { method: 'DELETE', cookie: guest, status: 403 });
@@ -193,23 +209,42 @@ try {
       headers: { 'Content-Type': 'application/octet-stream' },
       status,
     });
+  await call(`${room}/video?offset=0`, {
+    method: 'PUT',
+    cookie: host,
+    body: sample.subarray(0, 12),
+    headers: { 'Content-Type': 'application/octet-stream' },
+    status: 400,
+  });
   await put(1, sample.subarray(0, 12), 409);
   await put(0, sample.subarray(0, 12));
   const resume = await json(`${room}/video`, { method: 'POST', cookie: host, json: metadata });
   assert.equal(resume.video.uploaded, 12);
   await put(12, sample.subarray(12));
-  const range = await call(`${room}/video`, {
+  // Media access is always fenced by the currently selected film version.
+  // The URL is versioned even when the browser requests a byte range.
+  await call(`${room}/video`, { cookie: guest, status: 400 });
+  const range = await call(`${room}/video?v=${firstVideoVersion}`, {
     cookie: guest,
     headers: { Range: 'bytes=4-7' },
     status: 206,
   });
   assert.equal(range.headers.get('content-range'), `bytes 4-7/${sample.length}`);
   assert.equal(await range.text(), 'ftyp');
-  await call(`${room}/video`, { cookie: guest, headers: { Range: 'bytes=999-1000' }, status: 416 });
-  const head = await call(`${room}/video`, { method: 'HEAD', cookie: guest });
+  await call(`${room}/video?v=${firstVideoVersion}`, {
+    cookie: guest,
+    headers: { Range: 'bytes=999-1000' },
+    status: 416,
+  });
+  const head = await call(`${room}/video?v=${firstVideoVersion}`, {
+    method: 'HEAD',
+    cookie: guest,
+  });
   assert.equal(Number(head.headers.get('content-length')), sample.length);
   assert.deepEqual(
-    Buffer.from(await (await call(`${room}/video`, { cookie: host })).arrayBuffer()),
+    Buffer.from(
+      await (await call(`${room}/video?v=${firstVideoVersion}`, { cookie: host })).arrayBuffer(),
+    ),
     sample,
   );
 
@@ -247,45 +282,66 @@ try {
       state.typing.guest === false &&
       state.chat.some((event) => event.content === 'Hello from guest'),
   );
-  await json(`${room}/playback`, {
-    method: 'POST',
-    cookie: host,
-    json: { playing: true, position: 2, version: firstVideoVersion },
-  });
+  const firstPlaybackRevision = (await json(room, { cookie: host })).playback.revision;
+  await playbackCommand(
+    host,
+    { playing: true, position: 2, version: firstVideoVersion },
+    { expectedRevision: firstPlaybackRevision },
+  );
+  assert.equal((await json(room, { cookie: host })).playback.revision, firstPlaybackRevision + 1);
   await waitFor(reader, (state) => state.playback.playing && state.playback.position === 2);
-  await json(`${room}/playback`, {
-    method: 'POST',
-    cookie: guest,
-    json: { playing: false, position: 3, version: firstVideoVersion },
+  // Two clients submitting against the same playback revision cannot silently
+  // overwrite each other; the second stale command receives HTTP 409.
+  await playbackCommand(
+    guest,
+    { playing: false, position: 3, version: firstVideoVersion },
+    { status: 409, expectedRevision: firstPlaybackRevision },
+  );
+  assert.equal((await json(room, { cookie: guest })).playback.position, 2);
+  await playbackCommand(guest, {
+    playing: false,
+    position: 3,
+    version: firstVideoVersion,
   });
   await waitFor(reader, (state) => !state.playback.playing && state.playback.position === 3);
   assert.equal((await json(room, { cookie: host })).playback.playing, false);
-  await json(`${room}/playback`, {
-    method: 'POST',
-    cookie: guest,
-    json: { playing: true, position: 8, version: firstVideoVersion },
+  await playbackCommand(guest, {
+    playing: true,
+    position: 8,
+    version: firstVideoVersion,
   });
   await waitFor(reader, (state) => state.playback.playing && state.playback.position === 8);
-  await json(`${room}/playback`, {
-    method: 'POST',
-    cookie: guest,
-    json: { playing: false, position: 12, version: firstVideoVersion },
+  await playbackCommand(guest, {
+    playing: false,
+    position: 12,
+    version: firstVideoVersion,
   });
   await waitFor(reader, (state) => !state.playback.playing && state.playback.position === 12);
   assert.equal((await json(room, { cookie: host })).playback.position, 12);
   await call(`${room}/playback`, {
     method: 'POST',
     cookie: guest,
-    json: { playing: false, position: 0 },
+    json: {
+      playing: false,
+      position: 0,
+      expectedPlaybackRevision: (await json(room, { cookie: guest })).playback.revision,
+    },
+    status: 400,
+  });
+  await call(`${room}/playback`, {
+    method: 'POST',
+    cookie: guest,
+    json: { playing: false, position: 0, version: firstVideoVersion },
     status: 400,
   });
   await json(`${room}/reaction`, { method: 'POST', cookie: host, json: { content: '❤️' } });
   await waitFor(reader, (state) => state.reactions.some((event) => event.content === '❤️'));
   assert.equal((await json(room, { cookie: host })).chat.at(-1).content, 'Hello from guest');
-  await json(`${room}/playback`, {
-    method: 'POST',
-    cookie: host,
-    json: { playing: false, position: 32, completed: true, version: firstVideoVersion },
+  await playbackCommand(host, {
+    playing: false,
+    position: 32,
+    completed: true,
+    version: firstVideoVersion,
   });
   await waitFor(reader, (state) => state.video?.completed === true);
 
@@ -301,15 +357,14 @@ try {
   await put(0, nextSample, 409);
   await put(0, nextSample, 200, next.video.version);
   await call(`${room}/video?v=${firstVideoVersion}`, { cookie: guest, status: 409 });
-  await call(`${room}/playback`, {
-    method: 'POST',
-    cookie: guest,
-    json: { playing: true, position: 0, version: firstVideoVersion },
-    status: 409,
-  });
+  await playbackCommand(
+    guest,
+    { playing: true, position: 0, version: firstVideoVersion },
+    { status: 409 },
+  );
   assert.equal((await json(room, { cookie: guest })).playback.playing, false);
   await waitFor(reader, (state) => state.video?.ready && state.video.name === nextMetadata.name);
-  const nextRange = await call(`${room}/video`, {
+  const nextRange = await call(`${room}/video?v=${next.video.version}`, {
     cookie: guest,
     headers: { Range: 'bytes=12-12' },
     status: 206,
@@ -405,7 +460,11 @@ try {
   );
   await call(`${room}/video?v=${next.video.version}`, { cookie: guest, status: 409 });
   assert.deepEqual(
-    Buffer.from(await (await call(`${room}/video`, { cookie: guest })).arrayBuffer()),
+    Buffer.from(
+      await (
+        await call(`${room}/video?v=${promoted.video.version}`, { cookie: guest })
+      ).arrayBuffer(),
+    ),
     sample,
   );
   // Leave one uploaded queued file for the room cleanup path.
@@ -417,7 +476,7 @@ try {
   await call(room, { cookie: guest, status: 404 });
   room = undefined;
   console.log(
-    `${mode}: private room, one-time invite, upload/resume, sequential films, persistent playlist, reorder/remove, byte ranges, shared SSE playback and guest film selection, typing, chat, reactions and cleanup OK.`,
+    `${mode}: private room, one-time invite, versioned media access, upload/resume, sequential films, persistent playlist, reorder/remove, byte ranges, optimistic playback conflicts, shared SSE playback, guest film selection, typing, chat, reactions and cleanup OK.`,
   );
   if (process.argv.includes('--mkv')) {
     const mkv = Buffer.from(
@@ -465,8 +524,12 @@ try {
           json: { id: queued.id, version: 0 },
         });
       } else {
-        await json(`${room}/video`, { method: 'POST', cookie: host, json: mkvMetadata });
-        await json(`${room}/video?offset=0`, {
+        const reservation = await json(`${room}/video`, {
+          method: 'POST',
+          cookie: host,
+          json: mkvMetadata,
+        });
+        await json(`${room}/video?offset=0&v=${reservation.video.version}`, {
           method: 'PUT',
           cookie: host,
           body: mkvSample,
@@ -483,7 +546,7 @@ try {
       assert.equal(state.video.ready, valid, 'MKV readiness');
       assert.equal(state.video.failed, !valid, 'MKV failure state');
       if (valid) {
-        const response = await call(`${room}/video`, {
+        const response = await call(`${room}/video?v=${state.video.version}`, {
           cookie: host,
           headers: { Range: 'bytes=4-7' },
           status: 206,
@@ -491,14 +554,15 @@ try {
         assert.match(response.headers.get('content-type'), /video\/mp4/);
         assert.equal(await response.text(), 'ftyp');
       } else {
-        await call(`${room}/video`, { cookie: host, status: 404 });
+        await call(`${room}/video?v=${state.video.version}`, { cookie: host, status: 404 });
       }
       // Both a completed MKV and a failed conversion can be replaced in the same room.
       if (valid) {
-        await json(`${room}/playback`, {
-          method: 'POST',
-          cookie: host,
-          json: { playing: false, position: 1, completed: true, version: state.video.version },
+        await playbackCommand(host, {
+          playing: false,
+          position: 1,
+          completed: true,
+          version: state.video.version,
         });
       }
       const replacement = await json(`${room}/video`, {
