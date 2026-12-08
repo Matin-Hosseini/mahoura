@@ -2,7 +2,17 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import { LuArrowRight, LuCheck, LuCopy, LuFilm, LuLogOut, LuSend, LuUpload } from 'react-icons/lu';
+import {
+  LuArrowRight,
+  LuCheck,
+  LuCopy,
+  LuFilm,
+  LuLogOut,
+  LuSend,
+  LuUpload,
+  LuUserMinus,
+  LuUsers,
+} from 'react-icons/lu';
 import {
   api,
   ApiError,
@@ -143,6 +153,18 @@ export function WatchRoom({ id }: { id: string }) {
   const joined = snapshot !== null;
   useEffect(() => {
     if (!joined) return;
+    const heartbeat = () => {
+      void api<{ ok: boolean }>(`${path}/presence`, 'POST', {}, AbortSignal.timeout(5000)).catch(
+        () => undefined,
+      );
+    };
+    heartbeat();
+    const timer = window.setInterval(heartbeat, 60_000);
+    return () => window.clearInterval(timer);
+  }, [joined, path]);
+
+  useEffect(() => {
+    if (!joined) return;
     const events = new EventSource(`${path}/events`);
     let active = true;
     events.onopen = () => {
@@ -213,13 +235,20 @@ export function WatchRoom({ id }: { id: string }) {
   useEffect(() => () => stopTyping(), [stopTyping]);
 
   const lastChat = snapshot?.chat.at(-1)?.id;
-  const otherRole = snapshot?.role === 'host' ? 'guest' : 'host';
-  const otherTyping = snapshot?.typing?.[otherRole] ?? false;
-  const otherName = snapshot?.role === 'host' ? snapshot.guestName : snapshot?.hostName;
+  const typingNames = snapshot
+    ? snapshot.participants
+        .filter(
+          (participant) =>
+            participant.id !== snapshot.participantId &&
+            snapshot.typing.participants.includes(participant.id),
+        )
+        .map((participant) => participant.name)
+    : [];
+  const typingKey = typingNames.join('|');
   useEffect(() => {
     const list = messages.current;
     if (list && followChat.current) list.scrollTop = list.scrollHeight;
-  }, [lastChat, otherTyping]);
+  }, [lastChat, typingKey]);
 
   async function join(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -339,7 +368,7 @@ export function WatchRoom({ id }: { id: string }) {
   ) {
     const state = current.current;
     if (!state || command.current || queueBusy) return;
-    if (action !== 'select' && state.role !== 'host') return;
+    if (action !== 'select' && !state.permissions.manageMedia) return;
     if (action === 'remove' && queueLock.current) return;
     if (action === 'select' && uploadLock.current) return;
     if (
@@ -417,7 +446,7 @@ export function WatchRoom({ id }: { id: string }) {
       const first = updated.queue?.[0];
       if (
         completed &&
-        state.role === 'host' &&
+        state.permissions.manageMedia &&
         autoNext &&
         first &&
         first.uploaded === first.size
@@ -482,14 +511,64 @@ export function WatchRoom({ id }: { id: string }) {
     }
   }
 
-  async function copyInvite() {
-    if (!snapshot?.invite) return;
-    const url = `${location.origin}/room/${id}#invite=${snapshot.invite}`;
+  async function copyInvite(role: 'participant' | 'moderator' = 'participant') {
+    if (!snapshot?.permissions.createInvites) return;
+    setError('');
     try {
+      let inviteToken = role === 'participant' ? snapshot.invite : undefined;
+      if (!inviteToken) {
+        const remaining = Math.max(1, snapshot.maxParticipants - snapshot.participants.length);
+        const created = await api<{ invite: string }>(`${path}/invites`, 'POST', {
+          maxUses: Math.min(7, remaining),
+          expiresInMinutes: 1440,
+          role,
+        });
+        inviteToken = created.invite;
+        accept(await api<Snapshot>(path));
+      }
+      const url = `${location.origin}/room/${id}#invite=${inviteToken}`;
       await navigator.clipboard.writeText(url);
       setCopied(true);
-    } catch {
-      setError('Copy the invitation from the invitation field.');
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  async function revokeInvite(inviteId: string) {
+    try {
+      await api(`${path}/invites/${inviteId}`, 'DELETE');
+      accept(await api<Snapshot>(path));
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  async function removeParticipant(participantId: string) {
+    if (!window.confirm('Remove this participant from the room?')) return;
+    try {
+      await api(`${path}/participants/${participantId}`, 'DELETE');
+      accept(await api<Snapshot>(path));
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  async function changeParticipantRole(participantId: string, role: string) {
+    if (role === 'owner' && !window.confirm('Transfer room ownership to this participant?')) return;
+    try {
+      accept(await api<Snapshot>(`${path}/participants/${participantId}/role`, 'PATCH', { role }));
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  async function leaveRoom() {
+    if (!window.confirm('Leave this room? You will need a new invitation to rejoin.')) return;
+    try {
+      await api(`${path}/leave`, 'POST', {});
+      router.replace('/');
+    } catch (error) {
+      report(error);
     }
   }
 
@@ -535,7 +614,7 @@ export function WatchRoom({ id }: { id: string }) {
               <h1 id="join-title">Join the movie night.</h1>
               {invite ? (
                 <>
-                  <p>Your favorite person is waiting. Make yourself at home.</p>
+                  <p>Your movie night is waiting. Make yourself at home.</p>
                   <label htmlFor="guest-name">Your name</label>
                   <input
                     id="guest-name"
@@ -558,13 +637,21 @@ export function WatchRoom({ id }: { id: string }) {
                   {error}
                 </p>
               )}
-              <small>Private by invitation · Only two people per room</small>
+              <small>Private by invitation · Up to 8 participants per room</small>
             </form>
           </EntryCard>
         </section>
       </EntryShell>
     );
-  const host = snapshot.role === 'host';
+  const host = snapshot.permissions.manageMedia;
+  const owner = snapshot.participantRole === 'owner';
+  const callHost = snapshot.role === 'host';
+  const self = snapshot.participants.find(
+    (participant) => participant.id === snapshot.participantId,
+  );
+  const partner = snapshot.participants.find(
+    (participant) => participant.id !== snapshot.participantId,
+  );
   const ready = !!snapshot.video?.ready;
   const processing = !!snapshot.video?.processing;
   const failed = !!snapshot.video?.failed;
@@ -590,7 +677,7 @@ export function WatchRoom({ id }: { id: string }) {
       onClick: () => scrollTo(playlistSection),
     },
     { label: 'Chat', icon: bottomToolbarIcons.chat, onClick: () => scrollTo(chatSection) },
-    ...(host && snapshot.invite
+    ...(snapshot.permissions.createInvites
       ? [
           {
             label: copied ? 'Copied' : 'Invite',
@@ -610,9 +697,7 @@ export function WatchRoom({ id }: { id: string }) {
           <span className={styles.headerDivider} aria-hidden="true" />
           <div className={styles.headerIdentity}>
             <span className={styles.eyebrow}>YOUR LITTLE CINEMA</span>
-            <h1>
-              {snapshot.hostName} & {snapshot.guestName ?? 'your favorite person'}
-            </h1>
+            <h1>{snapshot.participants.map((participant) => participant.name).join(' · ')}</h1>
           </div>
           <div className={styles.status} role="status">
             <i className={connected ? styles.online : styles.offline} aria-hidden="true" />
@@ -620,7 +705,7 @@ export function WatchRoom({ id }: { id: string }) {
           </div>
         </div>
         <div className={styles.topbarActions}>
-          {host && snapshot.invite && (
+          {snapshot.permissions.createInvites && (
             <RippleButton
               type="button"
               className={styles.secondary}
@@ -634,7 +719,7 @@ export function WatchRoom({ id }: { id: string }) {
               {copied ? 'Copied' : 'Copy invite'}
             </RippleButton>
           )}
-          {host && (
+          {owner && (
             <RippleButton
               type="button"
               className={styles.endRoom}
@@ -644,6 +729,18 @@ export function WatchRoom({ id }: { id: string }) {
               }}
             >
               <LuLogOut aria-hidden="true" /> End room
+            </RippleButton>
+          )}
+          {!owner && (
+            <RippleButton
+              type="button"
+              className={styles.secondary}
+              rippleColor="rgba(255,179,182,0.42)"
+              onClick={() => {
+                void leaveRoom();
+              }}
+            >
+              <LuLogOut aria-hidden="true" /> Leave room
             </RippleButton>
           )}
         </div>
@@ -842,26 +939,129 @@ export function WatchRoom({ id }: { id: string }) {
         </section>
 
         <aside className={styles.sidebar} aria-label="Room companion">
-          <CallPanel
-            key={`${id}:${snapshot.role}`}
-            path={path}
-            host={host}
-            name={host ? snapshot.hostName : (snapshot.guestName ?? 'Guest')}
-            partner={host ? (snapshot.guestName ?? 'Your partner') : snapshot.hostName}
-            partnerJoined={!!snapshot.call?.[host ? 'guest' : 'host']}
-            connected={connected}
-          />
+          <section className={styles.participants} aria-label="Room participants">
+            <header>
+              <div>
+                <span className={styles.eyebrow}>THE MOVIE NIGHT</span>
+                <h2>
+                  <LuUsers aria-hidden="true" /> Participants
+                </h2>
+              </div>
+              <small>
+                {snapshot.participants.length}/{snapshot.maxParticipants}
+              </small>
+            </header>
+            <ul>
+              {snapshot.participants.map((participant) => (
+                <li key={participant.id}>
+                  <span className={styles.participantIdentity}>
+                    <strong>
+                      {participant.name}
+                      {participant.id === snapshot.participantId ? ' (you)' : ''}
+                    </strong>
+                    <small>
+                      {participant.role === 'owner'
+                        ? 'Owner'
+                        : participant.role === 'moderator'
+                          ? 'Moderator'
+                          : 'Participant'}
+                    </small>
+                  </span>
+                  {snapshot.permissions.manageParticipants &&
+                    participant.id !== snapshot.participantId &&
+                    participant.role !== 'owner' &&
+                    !(
+                      snapshot.participantRole === 'moderator' && participant.role === 'moderator'
+                    ) && (
+                      <span className={styles.participantActions}>
+                        {owner && (
+                          <select
+                            aria-label={`Role for ${participant.name}`}
+                            value={participant.role}
+                            onChange={(event) =>
+                              void changeParticipantRole(participant.id, event.target.value)
+                            }
+                          >
+                            <option value="participant">Participant</option>
+                            <option value="moderator">Moderator</option>
+                            <option value="owner">Transfer owner</option>
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={`Remove ${participant.name}`}
+                          onClick={() => void removeParticipant(participant.id)}
+                        >
+                          <LuUserMinus aria-hidden="true" />
+                        </button>
+                      </span>
+                    )}
+                </li>
+              ))}
+            </ul>
+            {snapshot.permissions.createInvites && (
+              <div className={styles.inviteActions}>
+                <RippleButton
+                  type="button"
+                  className={styles.secondary}
+                  onClick={() => void copyInvite()}
+                >
+                  {copied ? <LuCheck aria-hidden="true" /> : <LuCopy aria-hidden="true" />}
+                  {copied ? 'Invite copied' : 'Create & copy invite'}
+                </RippleButton>
+                {owner && (
+                  <RippleButton
+                    type="button"
+                    className={styles.secondary}
+                    onClick={() => void copyInvite('moderator')}
+                  >
+                    <LuCopy aria-hidden="true" /> Invite moderator
+                  </RippleButton>
+                )}
+              </div>
+            )}
+            {snapshot.permissions.manageParticipants && snapshot.invites.length > 0 && (
+              <div className={styles.inviteList}>
+                <small>Invitations</small>
+                {snapshot.invites.map((item) => (
+                  <div key={item.id}>
+                    <span>
+                      {item.role} · {item.uses}/{item.maxUses} uses
+                      {item.revoked ? ' · revoked' : ''}
+                    </span>
+                    {!item.revoked && (
+                      <button type="button" onClick={() => void revokeInvite(item.id)}>
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+          {snapshot.permissions.groupCall ? (
+            <CallPanel
+              key={`${id}:${snapshot.participantId}:${callHost ? 'owner' : 'participant'}`}
+              path={path}
+              host={callHost}
+              name={self?.name ?? 'Participant'}
+              partner={partner?.name ?? 'Waiting for another participant'}
+              partnerJoined={!!snapshot.call?.[callHost ? 'guest' : 'host']}
+              connected={connected}
+            />
+          ) : (
+            <p className={styles.groupCallNotice} role="status">
+              Group audio and video will be available in the media-server phase. Shared playback,
+              chat and reactions support everyone in this room.
+            </p>
+          )}
           <section ref={chatSection} id="room-chat" className={styles.chat} aria-label="Room chat">
             <header>
               <div>
-                <span className={styles.eyebrow}>JUST THE TWO OF YOU</span>
+                <span className={styles.eyebrow}>WATCH TOGETHER</span>
                 <h2>Room chat</h2>
               </div>
-              <small>
-                {snapshot.guestName
-                  ? `${snapshot.hostName} · ${snapshot.guestName}`
-                  : 'Waiting for your guest'}
-              </small>
+              <small>{snapshot.participants.length} in room</small>
             </header>
             <div
               ref={messages}
@@ -877,18 +1077,25 @@ export function WatchRoom({ id }: { id: string }) {
                 snapshot.chat.map((event) => (
                   <article
                     key={event.id}
-                    className={event.role === snapshot.role ? styles.mine : styles.theirs}
+                    className={
+                      event.participant_id === snapshot.participantId ? styles.mine : styles.theirs
+                    }
                   >
-                    <small>{event.role === 'host' ? snapshot.hostName : snapshot.guestName}</small>
+                    <small>
+                      {event.participant_name ??
+                        (event.role === 'host' ? snapshot.hostName : snapshot.guestName)}
+                    </small>
                     <p>{event.content}</p>
                   </article>
                 ))
               ) : (
-                <p className={styles.muted}>Say something sweet. This space is just for you two.</p>
+                <p className={styles.muted}>Say something to everyone in the room.</p>
               )}
-              {otherTyping && (
+              {typingNames.length > 0 && (
                 <div className={styles.typing} role="status" aria-live="polite">
-                  <span>{otherName} is typing…</span>
+                  <span>
+                    {typingNames.join(', ')} {typingNames.length === 1 ? 'is' : 'are'} typing…
+                  </span>
                   <span className={styles.typingDots} aria-hidden="true">
                     <i />
                     <i />

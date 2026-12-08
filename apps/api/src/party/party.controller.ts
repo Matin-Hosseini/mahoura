@@ -7,6 +7,7 @@ import {
   Header,
   HttpCode,
   Param,
+  Patch,
   Post,
   Put,
   Query,
@@ -42,7 +43,7 @@ export class PartyController {
   @Post()
   @Header('Cache-Control', 'no-store')
   async create(@Body() body: Record<string, unknown>, @Res({ passthrough: true }) res: Response) {
-    const { id, hostToken } = await this.party.create(body?.name);
+    const { id, hostToken } = await this.party.create(body?.name, body?.maxParticipants);
     session(res, id, hostToken);
     return { id };
   }
@@ -256,6 +257,13 @@ export class PartyController {
     return this.party.setTyping(id, credential(req, id), body?.typing);
   }
 
+  @Post(':id/presence')
+  @Header('Cache-Control', 'no-store')
+  @HttpCode(200)
+  presence(@Param('id') id: string, @Req() req: Request) {
+    return this.party.heartbeat(id, credential(req, id));
+  }
+
   @Post(':id/chat')
   @HttpCode(200)
   chat(@Param('id') id: string, @Req() req: Request, @Body() body: Record<string, unknown>) {
@@ -266,6 +274,53 @@ export class PartyController {
   @HttpCode(200)
   reaction(@Param('id') id: string, @Req() req: Request, @Body() body: Record<string, unknown>) {
     return this.party.event(id, credential(req, id), 'reaction', body?.content);
+  }
+
+  @Post(':id/invites')
+  @Header('Cache-Control', 'no-store')
+  @HttpCode(201)
+  createInvite(
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.party.createInvite(id, credential(req, id), body ?? {});
+  }
+
+  @Delete(':id/invites/:inviteId')
+  revokeInvite(@Param('id') id: string, @Param('inviteId') inviteId: string, @Req() req: Request) {
+    return this.party.revokeInvite(id, credential(req, id), inviteId);
+  }
+
+  @Delete(':id/participants/:participantId')
+  removeParticipant(
+    @Param('id') id: string,
+    @Param('participantId') participantId: string,
+    @Req() req: Request,
+  ) {
+    return this.party.removeParticipant(id, credential(req, id), participantId);
+  }
+
+  @Patch(':id/participants/:participantId/role')
+  changeParticipantRole(
+    @Param('id') id: string,
+    @Param('participantId') participantId: string,
+    @Req() req: Request,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.party.changeParticipantRole(id, credential(req, id), participantId, body?.role);
+  }
+
+  @Post(':id/leave')
+  @HttpCode(200)
+  async leave(
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.party.leave(id, credential(req, id));
+    res.clearCookie(cookieName(id), { path: `/api/party/rooms/${id}` });
+    return result;
   }
 
   @Delete(':id')

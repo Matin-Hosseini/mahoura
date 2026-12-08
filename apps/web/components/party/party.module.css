@@ -1009,3 +1009,130 @@
     animation: none;
   }
 }
+
+.participants {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  background: var(--brand-surface, rgb(255 255 255 / 0.025));
+  border: 1px solid color-mix(in srgb, var(--brand-border) 68%, transparent);
+  border-radius: 16px;
+}
+.participants > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.participants > header h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 4px 0 0;
+  color: var(--brand-text);
+  font-size: 15px;
+}
+.participants > header > small {
+  color: var(--brand-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.participants ul {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.participants li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--brand-border) 35%, transparent);
+}
+.participantIdentity {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+.participantIdentity strong {
+  overflow: hidden;
+  color: var(--brand-text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.participantIdentity small,
+.inviteList > small {
+  color: var(--brand-muted);
+  font-size: 10px;
+  text-transform: capitalize;
+}
+.participantActions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.participantActions select {
+  max-width: 118px;
+  min-height: 30px;
+  padding: 4px 6px;
+  color: var(--brand-text);
+  background: var(--brand-raised);
+  border: 1px solid var(--brand-border);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 10px;
+}
+.participantActions button,
+.inviteList button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 5px 8px;
+  color: var(--brand-danger);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--brand-danger) 35%, transparent);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.participantActions button svg {
+  font-size: 13px;
+}
+.inviteActions {
+  display: flex;
+}
+.inviteActions > button {
+  width: 100%;
+  justify-content: center;
+}
+.inviteList {
+  display: grid;
+  gap: 7px;
+  padding-top: 9px;
+  border-top: 1px solid color-mix(in srgb, var(--brand-border) 40%, transparent);
+}
+.inviteList > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--brand-muted);
+  font-size: 10px;
+}
+.groupCallNotice {
+  margin: 0;
+  padding: 13px 15px;
+  color: var(--brand-muted);
+  background: var(--brand-raised);
+  border: 1px solid var(--brand-border);
+  border-radius: 12px;
+  font-size: 11px;
+  line-height: 1.6;
+}

@@ -1,16 +1,13 @@
+import { isAllowedPartyProxyPath } from '@/lib/party-proxy-path';
+
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
-
-const roomId = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
-const allowed = new RegExp(
-  `^rooms(?:/${roomId}(?:/(?:join|events|video|playback|chat|reaction|typing|call|queue(?:/(?:select|move|${roomId}))?))?)?$`,
-);
 const maxChunk = 4 * 1024 * 1024;
 type Context = { params: Promise<{ path: string[] }> };
 
 async function proxy(request: Request, context: Context) {
   const path = (await context.params).path.join('/');
-  if (!allowed.test(path)) return new Response('Not found', { status: 404 });
+  if (!isAllowedPartyProxyPath(path)) return new Response('Not found', { status: 404 });
   const unsafe = !['GET', 'HEAD'].includes(request.method);
   if (unsafe && ['cross-site', 'same-site'].includes(request.headers.get('sec-fetch-site') ?? '')) {
     return new Response('Forbidden', { status: 403 });
@@ -95,5 +92,6 @@ async function proxy(request: Request, context: Context) {
 export const GET = proxy;
 export const HEAD = proxy;
 export const POST = proxy;
+export const PATCH = proxy;
 export const PUT = proxy;
 export const DELETE = proxy;

@@ -15,6 +15,7 @@ import { mkdir, open, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { Pool, type PoolClient } from 'pg';
+import Redis from 'ioredis';
 import { PARTY_SCHEMA } from './party.schema';
 import { startMkvConversion } from './party.media';
 import { PartyTyping } from './party.typing';
@@ -33,6 +34,9 @@ import {
   validId,
   validToken,
   type Role,
+  type ParticipantRole,
+  participantRole as legacyRole,
+  roomCapacity,
 } from './party.protocol';
 
 type Room = {
@@ -57,6 +61,25 @@ type Room = {
   playing: boolean;
   position: number;
   changed_at: Date;
+  max_participants: number;
+};
+type Participant = {
+  id: string;
+  room_id: string;
+  token_hash: string;
+  name: string;
+  role: ParticipantRole;
+  status: 'active' | 'left' | 'kicked';
+  joined_at: Date;
+  joined_via_invite_id: string | null;
+};
+type InviteRow = {
+  id: string;
+  role: 'moderator' | 'participant';
+  max_uses: number;
+  uses: number;
+  expires_at: Date;
+  revoked_at: Date | null;
 };
 type QueueFilm = {
   id: string;
@@ -73,7 +96,15 @@ const videoReady = (room: Room) =>
   room.video_size === room.uploaded &&
   (room.video_type !== MKV || room.video_conversion === 'ready');
 
-type EventRow = { id: string; role: Role; content: string; created_at: Date };
+type EventRow = {
+  id: string;
+  role: Role;
+  content: string;
+  created_at: Date;
+  participant_id: string | null;
+  participant_name: string | null;
+};
+const PARTY_EVENTS_CHANNEL = 'mahoura:party:events:v1';
 
 @Injectable()
 export class PartyService implements OnModuleDestroy {
@@ -82,6 +113,9 @@ export class PartyService implements OnModuleDestroy {
   private schema?: Promise<void>;
   private readonly directory = resolve(process.env.PARTY_MEDIA_DIR ?? '.party-media');
   private readonly signals = new EventEmitter();
+  private readonly instanceId = randomUUID();
+  private readonly redisPublisher?: Redis;
+  private readonly redisSubscriber?: Redis;
   private readonly calls = new PartyCall();
   private readonly typing = new PartyTyping((id) => this.notify(id));
   private readonly sweep?: ReturnType<typeof setInterval>;
@@ -110,6 +144,57 @@ export class PartyService implements OnModuleDestroy {
         void this.cleanup().catch(() => this.logger.warn('Party cleanup failed'));
       }, 5 * 60_000);
       this.sweep.unref();
+    }
+    const { REDIS_HOST, REDIS_PASSWORD } = process.env;
+    if (REDIS_HOST && REDIS_PASSWORD) {
+      const redisOptions = {
+        host: REDIS_HOST,
+        port: Number(process.env.REDIS_PORT ?? 6379),
+        password: REDIS_PASSWORD,
+        lazyConnect: false,
+        maxRetriesPerRequest: 1,
+        retryStrategy: (times: number) => Math.min(times * 500, 5000),
+      };
+      const publisher = new Redis(redisOptions);
+      const subscriber = new Redis(redisOptions);
+      this.redisPublisher = publisher;
+      this.redisSubscriber = subscriber;
+      publisher.on('error', () => this.logger.warn('Party Redis publisher unavailable'));
+      subscriber.on('error', () => this.logger.warn('Party Redis subscriber unavailable'));
+      subscriber.on('message', (channel, payload) => {
+        if (channel !== PARTY_EVENTS_CHANNEL) return;
+        try {
+          const message = JSON.parse(payload) as {
+            roomId?: string;
+            source?: string;
+            type?: string;
+            participantId?: string;
+            role?: Role;
+            typing?: boolean;
+          };
+          if (!message.roomId || message.source === this.instanceId) return;
+          if (
+            message.type === 'typing' &&
+            typeof message.participantId === 'string' &&
+            (message.role === 'host' || message.role === 'guest') &&
+            typeof message.typing === 'boolean'
+          ) {
+            this.typing.set(
+              message.roomId,
+              message.participantId,
+              message.role,
+              message.typing,
+              false,
+            );
+          }
+          this.signals.emit(message.roomId);
+        } catch {
+          this.logger.warn('Ignored malformed party Redis notification');
+        }
+      });
+      void subscriber.subscribe(PARTY_EVENTS_CHANNEL).catch(() => {
+        this.logger.warn('Could not subscribe to party Redis notifications');
+      });
     }
     this.signals.setMaxListeners(0);
   }
@@ -168,17 +253,43 @@ export class PartyService implements OnModuleDestroy {
     return rows[0];
   }
 
-  private role(room: Room, secret: unknown): Role {
-    if (!validToken(secret)) throw new UnauthorizedException('An invitation is required.');
-    const hash = digest(secret);
-    if (hash === room.host_hash) return 'host';
-    if (hash === room.guest_session_hash && room.guest_name) return 'guest';
-    throw new UnauthorizedException('An invitation is required.');
+  private async member(
+    client: PoolClient,
+    room: Room,
+    secret: unknown,
+    lock = false,
+  ): Promise<Participant> {
+    if (!validToken(secret)) throw new UnauthorizedException('A room session is required.');
+    const { rows } = await client.query<Participant>(
+      `SELECT * FROM party_participants
+       WHERE room_id=$1 AND token_hash=$2 AND status='active'${lock ? ' FOR UPDATE' : ''}`,
+      [room.id, digest(secret)],
+    );
+    if (!rows[0]) throw new UnauthorizedException('Your room membership is no longer active.');
+    return rows[0];
   }
 
-  private host(room: Room, secret: unknown) {
-    if (this.role(room, secret) !== 'host')
-      throw new ForbiddenException('Only the host can do this.');
+  private requireManager(member: Participant) {
+    if (member.role !== 'owner' && member.role !== 'moderator')
+      throw new ForbiddenException('Only the room owner or a moderator can do this.');
+  }
+
+  private requireOwner(member: Participant) {
+    if (member.role !== 'owner') throw new ForbiddenException('Only the room owner can do this.');
+  }
+
+  private async syncLegacyGuest(client: PoolClient, roomId: string) {
+    const { rows } = await client.query<{ token_hash: string; name: string }>(
+      `SELECT token_hash,name FROM party_participants
+       WHERE room_id=$1 AND status='active' AND role <> 'owner'
+       ORDER BY joined_at,id LIMIT 1`,
+      [roomId],
+    );
+    await client.query('UPDATE party_rooms SET guest_session_hash=$2,guest_name=$3 WHERE id=$1', [
+      roomId,
+      rows[0]?.token_hash ?? null,
+      rows[0]?.name ?? null,
+    ]);
   }
 
   private mediaPath(id: string, version: number) {
@@ -262,6 +373,29 @@ export class PartyService implements OnModuleDestroy {
 
   notify(id: string) {
     this.signals.emit(id);
+    if (this.redisPublisher) {
+      const payload = JSON.stringify({ roomId: id, source: this.instanceId });
+      void this.redisPublisher.publish(PARTY_EVENTS_CHANNEL, payload).catch(() => {
+        this.logger.warn('Could not publish party room notification');
+      });
+    }
+  }
+
+  private publishTyping(id: string, participantId: string, role: Role, typing: boolean) {
+    if (!this.redisPublisher) return;
+    void this.redisPublisher
+      .publish(
+        PARTY_EVENTS_CHANNEL,
+        JSON.stringify({
+          type: 'typing',
+          roomId: id,
+          source: this.instanceId,
+          participantId,
+          role,
+          typing,
+        }),
+      )
+      .catch(() => this.logger.warn('Could not publish party typing presence'));
   }
   subscribe(id: string, listener: () => void) {
     this.signals.on(id, listener);
@@ -277,12 +411,15 @@ export class PartyService implements OnModuleDestroy {
     };
   }
 
-  async create(name: unknown) {
+  async create(name: unknown, requestedCapacity?: unknown) {
     const hostName = text(name, 40);
+    const maxParticipants = roomCapacity(requestedCapacity);
     await this.ready();
     await this.cleanup();
     const id = randomUUID();
     const hostToken = token();
+    const initialInvite = inviteFor(hostToken);
+    const ownerId = randomUUID();
     await this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(820032)');
       const count = await client.query<{ total: string }>(
@@ -291,30 +428,80 @@ export class PartyService implements OnModuleDestroy {
       if (Number(count.rows[0]?.total) >= 12)
         throw new HttpException('Room capacity reached. Try later.', 429);
       await client.query(
-        "INSERT INTO party_rooms (id, host_hash, guest_hash, host_name, expires_at) VALUES ($1,$2,$3,$4,clock_timestamp() + $5 * interval '1 hour')",
-        [id, digest(hostToken), digest(inviteFor(hostToken)), hostName, ROOM_HOURS],
+        `INSERT INTO party_rooms
+          (id, host_hash, guest_hash, host_name, expires_at, max_participants)
+         VALUES ($1,$2,$3,$4,clock_timestamp() + $5 * interval '1 hour',$6)`,
+        [id, digest(hostToken), digest(initialInvite), hostName, ROOM_HOURS, maxParticipants],
+      );
+      const { rows } = await client.query<{ expires_at: Date }>(
+        'SELECT expires_at FROM party_rooms WHERE id=$1',
+        [id],
+      );
+      await client.query(
+        `INSERT INTO party_participants(id,room_id,token_hash,name,role,status)
+         VALUES($1,$2,$3,$4,'owner','active')`,
+        [ownerId, id, digest(hostToken), hostName],
+      );
+      await client.query(
+        `INSERT INTO party_invites(id,room_id,token_hash,role,max_uses,expires_at,created_by)
+         VALUES($1,$2,$3,'participant',$4,$5,$6)`,
+        [randomUUID(), id, digest(initialInvite), maxParticipants - 1, rows[0].expires_at, ownerId],
       );
     });
-    return { id, hostToken };
+    return { id, hostToken, maxParticipants };
   }
 
   async join(id: string, invite: unknown, name: unknown) {
-    const guestName = text(name, 40);
+    const participantName = text(name, 40);
     if (!validToken(invite)) throw new UnauthorizedException('Invalid invitation.');
     await this.ready();
-    const guestToken = token();
+    const participantToken = token();
     await this.transaction(async (client) => {
       const room = await this.room(client, id, true);
-      if (digest(invite) !== room.guest_hash)
-        throw new UnauthorizedException('Invalid invitation.');
-      if (room.guest_name) throw new ConflictException('This invitation has already been used.');
-      await client.query(
-        'UPDATE party_rooms SET guest_name=$2, guest_session_hash=$3, revision=revision+1 WHERE id=$1',
-        [id, guestName, digest(guestToken)],
+      const invitation = await client.query<InviteRow>(
+        'SELECT * FROM party_invites WHERE room_id=$1 AND token_hash=$2 FOR UPDATE',
+        [id, digest(invite)],
       );
+      const currentInvite = invitation.rows[0];
+      if (!currentInvite || currentInvite.revoked_at || currentInvite.expires_at <= new Date())
+        throw new UnauthorizedException('This invitation is invalid or expired.');
+      if (currentInvite.uses >= currentInvite.max_uses)
+        throw new ConflictException('This invitation has reached its usage limit.');
+      await client.query(
+        `UPDATE party_participants SET status='left',left_at=clock_timestamp()
+         WHERE room_id=$1 AND status='active' AND role <> 'owner'
+           AND last_seen_at < clock_timestamp() - interval '5 minutes'`,
+        [id],
+      );
+      await this.syncLegacyGuest(client, id);
+      const active = await client.query<{ total: string }>(
+        `SELECT count(*) AS total FROM party_participants
+         WHERE room_id=$1 AND status='active'`,
+        [id],
+      );
+      if (Number(active.rows[0]?.total) >= room.max_participants)
+        throw new ConflictException('This room is full.');
+      const participantId = randomUUID();
+      await client.query(
+        `INSERT INTO party_participants
+          (id,room_id,token_hash,name,role,status,joined_via_invite_id)
+         VALUES($1,$2,$3,$4,$5,'active',$6)`,
+        [
+          participantId,
+          id,
+          digest(participantToken),
+          participantName,
+          currentInvite.role,
+          currentInvite.id,
+        ],
+      );
+      await client.query('UPDATE party_invites SET uses=uses+1 WHERE id=$1', [currentInvite.id]);
+      // Keep the legacy guest fields pointed at the first active non-owner member.
+      await this.syncLegacyGuest(client, id);
+      await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
     });
     this.notify(id);
-    return guestToken;
+    return participantToken;
   }
 
   async snapshot(id: string, secret: unknown) {
@@ -323,30 +510,94 @@ export class PartyService implements OnModuleDestroy {
       // A repeatable-read snapshot keeps the room and related rows consistent
       // without taking a write-blocking row lock for every SSE refresh.
       const room = await this.room(client, id);
-      const role = this.role(room, secret);
+      const member = await this.member(client, room, secret);
+      const role = legacyRole(member.role);
       const chat = await client.query<EventRow>(
-        "SELECT id, role, content, created_at FROM party_events WHERE room_id=$1 AND kind='chat' ORDER BY id DESC LIMIT 100",
+        `SELECT id, role, content, created_at, participant_id, participant_name
+         FROM party_events WHERE room_id=$1 AND kind='chat' ORDER BY id DESC LIMIT 100`,
         [id],
       );
       const recent = await client.query<EventRow>(
-        "SELECT id, role, content, created_at FROM party_events WHERE room_id=$1 AND kind='reaction' AND created_at > clock_timestamp() - interval '5 seconds' ORDER BY id DESC LIMIT 20",
+        `SELECT id, role, content, created_at, participant_id, participant_name
+         FROM party_events WHERE room_id=$1 AND kind='reaction'
+           AND created_at > clock_timestamp() - interval '5 seconds'
+         ORDER BY id DESC LIMIT 20`,
         [id],
       );
       const queue = await client.query<QueueFilm>(
         'SELECT * FROM party_queue WHERE room_id=$1 ORDER BY ordinal',
         [id],
       );
+      const participants = await client.query<{
+        id: string;
+        name: string;
+        role: ParticipantRole;
+        joined_at: Date;
+      }>(
+        `SELECT id,name,role,joined_at FROM party_participants
+         WHERE room_id=$1 AND status='active' ORDER BY joined_at,id`,
+        [id],
+      );
+      const invites =
+        member.role === 'owner' || member.role === 'moderator'
+          ? await client.query<{
+              id: string;
+              role: 'moderator' | 'participant';
+              max_uses: number;
+              uses: number;
+              expires_at: Date;
+              revoked_at: Date | null;
+            }>(
+              `SELECT id,role,max_uses,uses,expires_at,revoked_at
+               FROM party_invites WHERE room_id=$1 ORDER BY created_at DESC LIMIT 20`,
+              [id],
+            )
+          : { rows: [] };
+      const initialInvite = inviteFor(secret as string);
+      const availableInvite =
+        member.role === 'owner'
+          ? await client.query(
+              `SELECT 1 FROM party_invites
+               WHERE room_id=$1 AND token_hash=$2 AND revoked_at IS NULL
+                 AND expires_at > clock_timestamp() AND uses < max_uses LIMIT 1`,
+              [id, digest(initialInvite)],
+            )
+          : { rowCount: 0 };
       const now = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+      const isManager = member.role === 'owner' || member.role === 'moderator';
       return {
         id,
         role,
+        participantId: member.id,
+        participantRole: member.role,
+        permissions: {
+          manageMedia: isManager,
+          manageParticipants: isManager,
+          createInvites: isManager,
+          closeRoom: member.role === 'owner',
+          groupCall: participants.rows.length <= 2,
+        },
+        participants: participants.rows.map((participant) => ({
+          id: participant.id,
+          name: participant.name,
+          role: participant.role,
+          joinedAt: participant.joined_at.toISOString(),
+        })),
+        maxParticipants: room.max_participants,
+        invites: invites.rows.map((invite) => ({
+          id: invite.id,
+          role: invite.role,
+          maxUses: invite.max_uses,
+          uses: invite.uses,
+          expiresAt: invite.expires_at.toISOString(),
+          revoked: !!invite.revoked_at,
+        })),
         hostName: room.host_name,
         guestName: room.guest_name,
         revision: room.revision,
         expiresAt: room.expires_at.toISOString(),
         serverNow: now.rows[0].now.getTime(),
-        invite:
-          role === 'host' && !room.guest_name && validToken(secret) ? inviteFor(secret) : undefined,
+        invite: availableInvite.rowCount ? initialInvite : undefined,
         video: room.video_name
           ? {
               name: room.video_name,
@@ -438,7 +689,7 @@ export class PartyService implements OnModuleDestroy {
     const film = await this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(820032)');
       const room = await this.room(client, id, true);
-      this.host(room, secret);
+      this.requireManager(await this.member(client, room, secret));
       const queue = await client.query<QueueFilm>(
         'SELECT * FROM party_queue WHERE room_id=$1 ORDER BY ordinal',
         [id],
@@ -472,7 +723,7 @@ export class PartyService implements OnModuleDestroy {
     await this.ready();
     const uploaded = await this.transaction(async (client) => {
       const room = await this.room(client, id, true);
-      this.host(room, secret);
+      this.requireManager(await this.member(client, room, secret));
       const { rows } = await client.query<QueueFilm>(
         'SELECT * FROM party_queue WHERE room_id=$1 AND id=$2',
         [id, filmId],
@@ -497,7 +748,8 @@ export class PartyService implements OnModuleDestroy {
     await this.ready();
     await this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(820032)');
-      this.host(await this.room(client, id, true), secret);
+      const room = await this.room(client, id, true);
+      this.requireManager(await this.member(client, room, secret));
       const result = await client.query('DELETE FROM party_queue WHERE room_id=$1 AND id=$2', [
         id,
         filmId,
@@ -519,7 +771,8 @@ export class PartyService implements OnModuleDestroy {
       throw new BadRequestException('Invalid playlist direction.');
     await this.ready();
     await this.transaction(async (client) => {
-      this.host(await this.room(client, id, true), secret);
+      const room = await this.room(client, id, true);
+      this.requireManager(await this.member(client, room, secret));
       const { rows } = await client.query<QueueFilm>(
         'SELECT * FROM party_queue WHERE room_id=$1 ORDER BY ordinal',
         [id],
@@ -549,7 +802,7 @@ export class PartyService implements OnModuleDestroy {
     const previous = await this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(820032)');
       const room = await this.room(client, id, true);
-      this.role(room, secret);
+      await this.member(client, room, secret);
       this.checkVersion(room, version);
       if (body.onlyIfCompleted === true && !room.video_completed)
         throw new ConflictException('The current film is no longer completed.');
@@ -592,7 +845,7 @@ export class PartyService implements OnModuleDestroy {
     const previous = await this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(820032)');
       const room = await this.room(client, id, true);
-      this.host(room, secret);
+      this.requireManager(await this.member(client, room, secret));
       if (room.video_name) {
         if (
           room.video_name === name &&
@@ -630,7 +883,7 @@ export class PartyService implements OnModuleDestroy {
     await this.ready();
     const result = await this.transaction(async (client) => {
       const room = await this.room(client, id, true);
-      this.host(room, secret);
+      this.requireManager(await this.member(client, room, secret));
       this.checkVersion(room, version);
       const current = Number(room.uploaded);
       if (
@@ -659,7 +912,7 @@ export class PartyService implements OnModuleDestroy {
     await this.ready();
     return this.transaction(async (client) => {
       const room = await this.room(client, id);
-      this.role(room, secret);
+      await this.member(client, room, secret);
       this.checkVersion(room, version);
       if (!room.video_type || !videoReady(room)) throw new NotFoundException('Video is not ready.');
       return room.video_type === MKV
@@ -677,7 +930,7 @@ export class PartyService implements OnModuleDestroy {
     await this.ready();
     await this.transaction(async (client) => {
       const room = await this.room(client, id, true);
-      this.role(room, secret);
+      await this.member(client, room, secret);
       this.checkVersion(room, integer(body.version, 0, 2_147_483_647));
       if (!videoReady(room)) throw new ConflictException('Video is not ready.');
       if (expectedPlaybackRevision !== room.playback_revision)
@@ -702,9 +955,21 @@ export class PartyService implements OnModuleDestroy {
     await this.ready();
     return this.transaction(async (client) => {
       const room = await this.room(client, id, true);
-      const role = this.role(room, secret);
+      const member = await this.member(client, room, secret);
+      const active = await client.query<{ total: string }>(
+        `SELECT count(*) AS total FROM party_participants
+         WHERE room_id=$1 AND status='active'`,
+        [id],
+      );
+      if (Number(active.rows[0]?.total) > 2 && body.leave !== true)
+        throw new ConflictException(
+          'Group audio/video is not enabled yet; room chat and shared playback remain available.',
+        );
+      const role = legacyRole(member.role);
       const exchange = this.calls.exchange(id, role, body);
-      return { ...exchange, ...callIceServers(id, body.session as string) };
+      return body.leave === true
+        ? exchange
+        : { ...exchange, ...callIceServers(id, body.session as string) };
     });
   }
 
@@ -713,9 +978,11 @@ export class PartyService implements OnModuleDestroy {
     await this.ready();
     const role = await this.transaction(async (client) => {
       const room = await this.room(client, id);
-      return this.role(room, secret);
+      const member = await this.member(client, room, secret);
+      return { id: member.id, role: legacyRole(member.role) };
     });
-    this.typing.set(id, role, value);
+    this.typing.set(id, role.id, role.role, value);
+    this.publishTyping(id, role.id, role.role, value);
     return { ok: true };
   }
 
@@ -724,26 +991,261 @@ export class PartyService implements OnModuleDestroy {
     if (kind === 'reaction' && !reactions.some((emoji) => emoji === content))
       throw new BadRequestException('Unknown reaction.');
     await this.ready();
-    const role = await this.transaction(async (client) => {
+    const member = await this.transaction(async (client) => {
       const room = await this.room(client, id, true);
-      const currentRole = this.role(room, secret);
+      const current = await this.member(client, room, secret, true);
+      const currentRole = legacyRole(current.role);
       const recent = await client.query(
-        "SELECT 1 FROM party_events WHERE room_id=$1 AND role=$2 AND kind=$3 AND created_at > clock_timestamp() - interval '500 milliseconds' LIMIT 1",
-        [id, currentRole, kind],
+        `SELECT 1 FROM party_events
+         WHERE room_id=$1 AND participant_id=$2 AND kind=$3
+           AND created_at > clock_timestamp() - interval '500 milliseconds' LIMIT 1`,
+        [id, current.id, kind],
       );
       if (recent.rowCount) throw new HttpException('Please slow down.', 429);
       await client.query(
-        'INSERT INTO party_events(room_id, role, kind, content) VALUES ($1,$2,$3,$4)',
-        [id, currentRole, kind, content],
+        `INSERT INTO party_events(room_id, role, kind, content, participant_id, participant_name)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [id, currentRole, kind, content, current.id, current.name],
       );
       await client.query(
         'DELETE FROM party_events WHERE room_id=$1 AND kind=$2 AND id NOT IN (SELECT id FROM party_events WHERE room_id=$1 AND kind=$2 ORDER BY id DESC LIMIT $3)',
         [id, kind, kind === 'chat' ? 100 : 20],
       );
       await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
-      return currentRole;
+      return { id: current.id, role: currentRole };
     });
-    if (kind === 'chat') this.typing.set(id, role, false);
+    if (kind === 'chat') {
+      this.typing.set(id, member.id, member.role, false);
+      this.publishTyping(id, member.id, member.role, false);
+    }
+    this.notify(id);
+    return { ok: true };
+  }
+
+  async heartbeat(id: string, secret: unknown) {
+    await this.ready();
+    await this.transaction(async (client) => {
+      const room = await this.room(client, id);
+      const member = await this.member(client, room, secret);
+      const updated = await client.query(
+        `UPDATE party_participants SET last_seen_at=clock_timestamp()
+         WHERE room_id=$1 AND id=$2 AND status='active'`,
+        [id, member.id],
+      );
+      if (updated.rowCount !== 1)
+        throw new UnauthorizedException('Your room membership is no longer active.');
+    });
+    return { ok: true };
+  }
+
+  async createInvite(id: string, secret: unknown, body: Record<string, unknown>) {
+    const maxUses = integer(body.maxUses ?? 1, 1, 7);
+    const expiresInMinutes = integer(body.expiresInMinutes ?? 1440, 5, 10080);
+    const role = body.role ?? 'participant';
+    if (role !== 'participant' && role !== 'moderator')
+      throw new BadRequestException('Invalid invitation role.');
+    await this.ready();
+    const inviteToken = token();
+    const result = await this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      const member = await this.member(client, room, secret, true);
+      this.requireManager(member);
+      if (role === 'moderator') this.requireOwner(member);
+      await client.query(
+        `UPDATE party_participants SET status='left',left_at=clock_timestamp()
+         WHERE room_id=$1 AND status='active' AND role <> 'owner'
+           AND last_seen_at < clock_timestamp() - interval '5 minutes'`,
+        [id],
+      );
+      await this.syncLegacyGuest(client, id);
+      const active = await client.query<{ total: string }>(
+        `SELECT count(*) AS total FROM party_participants
+         WHERE room_id=$1 AND status='active'`,
+        [id],
+      );
+      const remaining = room.max_participants - Number(active.rows[0]?.total);
+      if (remaining < 1) throw new ConflictException('This room is already full.');
+      const activeInvites = await client.query<{ total: string }>(
+        `SELECT count(*) AS total FROM party_invites
+         WHERE room_id=$1 AND revoked_at IS NULL AND expires_at > clock_timestamp()
+           AND uses < max_uses`,
+        [id],
+      );
+      if (Number(activeInvites.rows[0]?.total) >= 20)
+        throw new ConflictException(
+          'This room already has the maximum number of active invitations.',
+        );
+      const boundedUses = Math.min(maxUses, remaining);
+      const inviteId = randomUUID();
+      const created = await client.query<{ expires_at: Date }>(
+        `INSERT INTO party_invites(id,room_id,token_hash,role,max_uses,expires_at,created_by)
+         VALUES($1,$2,$3,$4,$5,LEAST(clock_timestamp() + $6::integer * interval '1 minute',$7::timestamptz),$8)
+         RETURNING expires_at`,
+        [
+          inviteId,
+          id,
+          digest(inviteToken),
+          role,
+          boundedUses,
+          expiresInMinutes,
+          room.expires_at,
+          member.id,
+        ],
+      );
+      await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+      return {
+        id: inviteId,
+        role,
+        maxUses: boundedUses,
+        expiresAt: created.rows[0].expires_at.toISOString(),
+      };
+    });
+    this.notify(id);
+    // The raw invitation is returned once and is never persisted.
+    return { ...result, invite: inviteToken };
+  }
+
+  async revokeInvite(id: string, secret: unknown, inviteId: string) {
+    if (!validId(inviteId)) throw new NotFoundException('Invitation not found.');
+    await this.ready();
+    await this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      const member = await this.member(client, room, secret, true);
+      this.requireManager(member);
+      const result = await client.query(
+        `UPDATE party_invites SET revoked_at=clock_timestamp()
+         WHERE room_id=$1 AND id=$2 AND revoked_at IS NULL`,
+        [id, inviteId],
+      );
+      if (!result.rowCount) throw new NotFoundException('Invitation not found.');
+      await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+    });
+    this.notify(id);
+    return { ok: true };
+  }
+
+  async removeParticipant(id: string, secret: unknown, participantId: string) {
+    if (!validId(participantId)) throw new NotFoundException('Participant not found.');
+    await this.ready();
+    await this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      const actor = await this.member(client, room, secret, true);
+      this.requireManager(actor);
+      const targetResult = await client.query<Participant>(
+        `SELECT * FROM party_participants
+         WHERE room_id=$1 AND id=$2 AND status='active' FOR UPDATE`,
+        [id, participantId],
+      );
+      const target = targetResult.rows[0];
+      if (!target) throw new NotFoundException('Participant not found.');
+      if (target.role === 'owner')
+        throw new ForbiddenException('The room owner cannot be removed. Transfer ownership first.');
+      if (actor.role === 'moderator' && target.role === 'moderator')
+        throw new ForbiddenException('Moderators cannot remove another moderator.');
+      if (actor.id === target.id)
+        throw new ConflictException('Use the leave-room action to leave your own room session.');
+      await client.query(
+        `UPDATE party_participants SET status='kicked',left_at=clock_timestamp()
+         WHERE room_id=$1 AND id=$2`,
+        [id, participantId],
+      );
+      if (target.joined_via_invite_id) {
+        await client.query(
+          'UPDATE party_invites SET revoked_at=clock_timestamp() WHERE room_id=$1 AND id=$2 AND revoked_at IS NULL',
+          [id, target.joined_via_invite_id],
+        );
+      }
+      await client.query(
+        'UPDATE party_invites SET revoked_at=clock_timestamp() WHERE room_id=$1 AND created_by=$2 AND revoked_at IS NULL',
+        [id, participantId],
+      );
+      await this.syncLegacyGuest(client, id);
+      await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+    });
+    this.typing.remove(id, participantId);
+    this.notify(id);
+    return { ok: true };
+  }
+
+  async changeParticipantRole(
+    id: string,
+    secret: unknown,
+    participantId: string,
+    requestedRole: unknown,
+  ) {
+    if (!validId(participantId)) throw new NotFoundException('Participant not found.');
+    if (
+      requestedRole !== 'owner' &&
+      requestedRole !== 'moderator' &&
+      requestedRole !== 'participant'
+    )
+      throw new BadRequestException('Invalid participant role.');
+    await this.ready();
+    await this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      const actor = await this.member(client, room, secret, true);
+      this.requireOwner(actor);
+      const targetResult = await client.query<Participant>(
+        `SELECT * FROM party_participants
+         WHERE room_id=$1 AND id=$2 AND status='active' FOR UPDATE`,
+        [id, participantId],
+      );
+      const target = targetResult.rows[0];
+      if (!target) throw new NotFoundException('Participant not found.');
+      if (target.id === actor.id && requestedRole !== 'owner')
+        throw new ConflictException('Transfer ownership before changing your own role.');
+      if (requestedRole === 'owner' && target.id !== actor.id) {
+        // Demote first to satisfy the partial unique index for active owners.
+        await client.query(
+          `UPDATE party_participants SET role='moderator' WHERE room_id=$1 AND id=$2`,
+          [id, actor.id],
+        );
+        await client.query(`UPDATE party_rooms SET host_hash=$2,host_name=$3 WHERE id=$1`, [
+          id,
+          target.token_hash,
+          target.name,
+        ]);
+      }
+      await client.query('UPDATE party_participants SET role=$3 WHERE room_id=$1 AND id=$2', [
+        id,
+        participantId,
+        requestedRole,
+      ]);
+      if (requestedRole === 'participant') {
+        await client.query(
+          'UPDATE party_invites SET revoked_at=clock_timestamp() WHERE room_id=$1 AND created_by=$2 AND revoked_at IS NULL',
+          [id, participantId],
+        );
+      }
+      await this.syncLegacyGuest(client, id);
+      await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+    });
+    this.notify(id);
+    return this.snapshot(id, secret);
+  }
+
+  async leave(id: string, secret: unknown) {
+    await this.ready();
+    let memberId = '';
+    await this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      const member = await this.member(client, room, secret, true);
+      memberId = member.id;
+      if (member.role === 'owner')
+        throw new ConflictException('Transfer room ownership before leaving.');
+      await client.query(
+        `UPDATE party_participants SET status='left',left_at=clock_timestamp()
+         WHERE room_id=$1 AND id=$2`,
+        [id, member.id],
+      );
+      await client.query(
+        'UPDATE party_invites SET revoked_at=clock_timestamp() WHERE room_id=$1 AND created_by=$2 AND revoked_at IS NULL',
+        [id, member.id],
+      );
+      await this.syncLegacyGuest(client, id);
+      await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+    });
+    this.typing.remove(id, memberId);
     this.notify(id);
     return { ok: true };
   }
@@ -752,6 +1254,18 @@ export class PartyService implements OnModuleDestroy {
     this.calls.sweep();
     await this.ready();
     await this.transaction(async (client) => {
+      const stale = await client.query<{ room_id: string }>(
+        `UPDATE party_participants SET status='left',left_at=clock_timestamp()
+         WHERE status='active' AND role <> 'owner'
+           AND last_seen_at < clock_timestamp() - interval '5 minutes'
+         RETURNING room_id`,
+      );
+      const staleRooms = [...new Set(stale.rows.map((row) => row.room_id))];
+      for (const roomId of staleRooms) {
+        await this.syncLegacyGuest(client, roomId);
+        await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [roomId]);
+        this.notify(roomId);
+      }
       const { rows } = await client.query<Pick<Room, 'id' | 'video_version' | 'active_media_id'>>(
         'SELECT id, video_version, active_media_id FROM party_rooms WHERE expires_at <= clock_timestamp() FOR UPDATE SKIP LOCKED',
       );
@@ -777,7 +1291,7 @@ export class PartyService implements OnModuleDestroy {
     await this.ready();
     await this.transaction(async (client) => {
       const room = await this.room(client, id, true);
-      this.host(room, secret);
+      this.requireOwner(await this.member(client, room, secret));
       await client.query('UPDATE party_rooms SET expires_at=clock_timestamp() WHERE id=$1', [id]);
     });
     this.notify(id);
@@ -798,5 +1312,14 @@ export class PartyService implements OnModuleDestroy {
     this.signals.emit('shutdown');
     this.signals.removeAllListeners();
     await this.pool?.end();
+    await Promise.all(
+      [this.redisPublisher, this.redisSubscriber].filter(Boolean).map(async (client) => {
+        try {
+          await client!.quit();
+        } catch {
+          client!.disconnect();
+        }
+      }),
+    );
   }
 }

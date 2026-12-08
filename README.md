@@ -106,3 +106,7 @@ pnpm snapshot      # ZIP source for review, in exports/
 Browser-based E2E with Playwright is **temporarily disabled** because the browser binary could not be downloaded in the current environment. Its package may still be present, but CI does not use it.
 
 For Git Flow, Conventional Commits, test strategy, CI details and snapshot security notes, see [Development workflow](docs/development.md).
+
+## Multi-participant rooms
+
+MaHoura supports private watch rooms with up to 8 participants, owner/moderator/participant roles, revocable usage-limited invitations, participant management, and Redis-backed cross-instance SSE notifications. Group audio/video is not enabled yet; the existing WebRTC call remains 1:1 until the SFU/media-server phase. See [Phase 2 — Multi-participant rooms](docs/phase-2-multi-participant.md).
