@@ -9,26 +9,24 @@ afterEach(() => {
 });
 
 describe('CallPanel lifecycle', () => {
-  it('keeps the WebRTC client alive when the room SSE connection reconnects', () => {
-    const start = vi.spyOn(CallClient.prototype, 'start').mockImplementation(() => undefined);
+  it('keeps the SFU client mounted when the Watch Party SSE connection reconnects', () => {
+    const start = vi.spyOn(CallClient.prototype, 'start').mockResolvedValue(undefined);
     const stop = vi.spyOn(CallClient.prototype, 'stop').mockImplementation(() => undefined);
     const props = {
-      path: '/api/party/rooms/room-id',
-      host: true,
-      name: 'Host',
-      partner: 'Guest',
-      partnerJoined: true,
+      path: '/api/party/rooms/550e8400-e29b-41d4-a716-446655440000',
+      name: 'Owner',
       connected: true,
+      maxParticipants: 8,
     };
 
     const view = render(<CallPanel {...props} />);
     expect(start).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: 'Turn microphone on' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Share screen' })).toBeDisabled();
 
     view.rerender(<CallPanel {...props} connected={false} />);
     expect(start).toHaveBeenCalledOnce();
     expect(stop).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'Turn microphone on' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Turn camera on' })).toBeEnabled();
 
     view.unmount();
     expect(stop).toHaveBeenCalledOnce();

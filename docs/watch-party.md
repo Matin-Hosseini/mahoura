@@ -42,61 +42,81 @@ The party smoke test creates a temporary host and guest through Next.js without 
 
 Manual browser acceptance (two separate profiles/devices, real short MP4): play, pause, seek and 10-second jumps from each participant; verify local-only mute, fullscreen and ambient lighting (including refresh, pause and switching films); check both participants; upload and reorder two upcoming films, reload the guest, and verify automatic loading preserves the chat; send chat and reactions both ways; refresh the guest and verify its session and position; try the already-redeemed invite in a third profile; restart the API and verify the movie still plays and chat remains; end the room and verify protected media is no longer available. A browser interaction may be required once to enable playback. Fullscreen availability and programmatic volume depend on the browser/device; use the browser's fullscreen command if the player cannot request it. Playback speed stays at 1× to preserve shared synchronization. Test remote access separately. An opt-in browser test with a tiny synthetic WebM is also included. Once Playwright Chromium is installed, run `pnpm --filter web exec playwright test` from the repository root with Development running. The CI browser job remains deferred until browser installation is reliable. If Next.js rejects development assets behind your private proxy, add only that proxy hostname to `allowedDevOrigins` in `apps/web/next.config.js` and restart the web container; do not allow arbitrary origins.
 
-## Private voice and video lounge
+## Group voice, video and screen sharing
 
-The Live Lounge is present as soon as a participant enters the room. Signaling starts
-automatically after the authenticated room snapshot loads and is independent of the SSE
-room-event connection; there is no separate **Start call** or
-**Join call** action. Both participants can see their own and their partner's media tiles
-and can independently turn their microphone and camera on or off. Device permission is
-requested only after the participant selects the corresponding control. Turning a device
-off releases that capture track. Local camera preview is mirrored and muted. **Partner audio**
-silences only the remote call audio; movie volume and synchronized playback remain independent.
+The Live Lounge uses a LiveKit Selective Forwarding Unit (SFU). Each room has one
+server-side LiveKit room with the same participant capacity as its Watch Party room.
+Browsers publish microphone, camera and optional screen-share tracks to the SFU; the SFU
+forwards subscribed tracks to the other participants. Media does not pass through NestJS,
+PostgreSQL or Redis. Chat, reactions, typing, room membership and synchronized playback
+continue to use the existing application API and SSE channel.
 
-Calls are browser-to-browser WebRTC (encrypted DTLS-SRTP); the authenticated room API relays
-SDP and ICE signaling in memory only. The call client has its own signaling/retry lifecycle:
-a temporary SSE room-event disconnect does not unmount the call or stop local devices. The
-host can initiate an ICE restart, and a guest can request one when its peer connection fails.
-There is no recording or media storage for calls.
-Both browsers need HTTPS or localhost, permission for the chosen devices, and a working ICE
-route. Use headphones to avoid film audio leaking into the microphone. Browser autoplay
-policy may require clicking **Enable partner audio** on the remote participant tile. One
-active call tab per participant is allowed; a stale session expires after 45 seconds.
-Navigating away, ending the room, room expiry, and unrecoverable call/signaling failure
-release local devices.
-If a partner leaves, existing capture tracks are stopped and must be explicitly enabled again.
+The lounge connects automatically after an authenticated room snapshot is loaded, but it
+does not request device permissions automatically. Participants explicitly enable their
+microphone, camera or screen share. Leaving the lounge disconnects media only; it does not
+remove the participant from the Watch Party. Leaving the Watch Party or being removed from
+the room also disconnects that participant from LiveKit. Local camera preview is mirrored
+and muted. Screen sharing is published as a separate media tile.
 
-By default, ICE uses `stun:stun.l.google.com:19302` to discover network addresses. STUN is
-not a media relay. On restrictive networks a direct connection may fail even when both
-users can reach MaHoura over HTTPS/Tailscale. For reliable cross-network calls, configure a
-reachable TURN service and its Coturn REST API shared secret in the relevant `.env.dev` or
-`.env.prod`:
+LiveKit access tokens are minted by the NestJS API only after validating the existing
+HttpOnly room-session cookie and active participant row. Tokens carry a stable participant
+identity, role metadata, room-scoped grants and a short expiry (60 seconds by default).
+The API secret is never returned to the browser. The LiveKit room is created with the
+database room's `maxParticipants` limit. The API also removes participants from LiveKit
+when they leave, are kicked, or their membership lease expires, and deletes the media room
+when the Watch Party closes or expires. LiveKit Cloud can revoke previously issued tokens
+during removal. Self-hosted LiveKit cannot revoke them; a connected client may hold a
+server-refreshed token for up to about 10 minutes after removal, so immediate revocation
+requires LiveKit Cloud.
+
+Media uses WebRTC with DTLS-SRTP transport encryption between browsers and the SFU. This
+is not end-to-end encryption: the SFU terminates the media transport. Recording and
+egress are not enabled. Use headphones to avoid movie audio leaking into the microphone.
+Browser autoplay policy may require clicking **Enable participant audio**.
+
+### Development media server
+
+The development Compose stack includes a pinned, single-node LiveKit server. It is
+configured for localhost development with a UDP-multiplexed media port:
+
+- WebSocket/API: `ws://127.0.0.1:7880`
+- WebRTC TCP fallback: `127.0.0.1:7881`
+- WebRTC UDP mux: `127.0.0.1:7882/udp`
+
+The development API connects to `http://livekit:7880` over the private Compose network.
+The browser connects to `ws://127.0.0.1:7880`. These development credentials are public
+test values and must never be reused in production.
+
+### Production media server
+
+Production uses an externally operated LiveKit deployment (LiveKit Cloud or a separately
+deployed self-hosted SFU). Configure the API container with:
 
 ```dotenv
-PARTY_CALL_STUN_URL=stun:stun.l.google.com:19302
-PARTY_CALL_TURN_URL=turns:your-turn-host.example:5349
-PARTY_CALL_TURN_SECRET=replace-with-a-long-random-shared-secret
-PARTY_CALL_TURN_TTL_SECONDS=3600
-PARTY_CALL_ICE_TRANSPORT_POLICY=all
+LIVEKIT_URL=https://your-livekit-host.example
+LIVEKIT_PUBLIC_URL=wss://your-livekit-host.example
+LIVEKIT_API_KEY=your-livekit-api-key
+LIVEKIT_API_SECRET=use-a-long-random-secret-of-at-least-32-characters
+LIVEKIT_TOKEN_TTL_SECONDS=60
 ```
 
-The TURN hostname above is a placeholder, not a provided server. Configure Coturn with
-`use-auth-secret` and the same `static-auth-secret`; MaHoura creates a room- and call-session-scoped username
-and HMAC-SHA1 credential whose expiry is bounded by `PARTY_CALL_TURN_TTL_SECONDS` (60–86400,
-default 3600). Credentials are visible to authenticated room members in their own browser,
-as WebRTC requires, but are not reusable indefinitely. Existing static
-`PARTY_CALL_TURN_USERNAME` / `PARTY_CALL_TURN_PASSWORD` values remain supported for
-compatibility; migrate to the shared-secret mode. Set `PARTY_CALL_STUN_URL=` to disable
-public STUN. Set `PARTY_CALL_ICE_TRANSPORT_POLICY=relay` temporarily to verify that TURN
-works end-to-end; restore `all` afterwards. Recreate the API container after changing
-these values. TURN relays encrypted media if a direct ICE route is unavailable; no TURN
-server is bundled. Keep MaHoura on a private network.
+`LIVEKIT_URL` is the server-side HTTP(S) endpoint used by the API SDK. `LIVEKIT_PUBLIC_URL`
+is the browser-facing WebSocket endpoint. The API key and secret must match the LiveKit
+server configuration. The public endpoint must use HTTPS/WSS in production.
 
-See [`docker/coturn/turnserver.conf.example`](../docker/coturn/turnserver.conf.example)
-for a minimal Coturn configuration example. The TURN host must expose its listening ports
-and configured relay port range through its firewall and NAT; a hostname alone does not
-make a TURN server reachable.
+A self-hosted SFU must be reachable by every participant, not only by the MaHoura web
+container. Open the LiveKit signaling endpoint and its configured ICE media ports in the
+server firewall. The standard self-hosted deployment uses TCP 7881 and UDP
+50000–60000, or a configured UDP mux port such as 7882. Configure a public node IP or
+external-IP discovery appropriate for the hosting network. TURN/TLS or TURN/UDP may also
+be required for restrictive client networks.
 
-`pnpm party:smoke dev --mkv` checks authenticated call signaling alongside the existing
-film and chat scenarios. For the media path, use the browser acceptance test or two real
-browsers: join, enable each device, verify audio/video, toggle off, switch films, and leave.
+**Tailscale Funnel only publishes the MaHoura web application; it does not forward the
+LiveKit UDP media plane.** A public Watch Party URL through Funnel is not sufficient for
+group calls unless the SFU has its own publicly reachable WSS and ICE endpoints. Use
+LiveKit Cloud or a separately exposed LiveKit host for internet testing.
+
+If LiveKit is not configured, Watch Party playback, chat and invitations remain available,
+but the Live Lounge is disabled and the token endpoint returns HTTP 503. The regular
+`pnpm party:smoke dev` test verifies authenticated, short-lived SFU token issuance and
+room capacity configuration; it does not replace a real browser/media acceptance test.

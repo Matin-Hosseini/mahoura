@@ -9,7 +9,7 @@ const roomRoutes = [
   'reaction',
   'typing',
   'presence',
-  'call',
+  'call/token',
   'leave',
   `queue(?:/(?:select|move|${roomId}))?`,
   `invites(?:/${roomId})?`,

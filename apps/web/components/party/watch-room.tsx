@@ -645,13 +645,6 @@ export function WatchRoom({ id }: { id: string }) {
     );
   const host = snapshot.permissions.manageMedia;
   const owner = snapshot.participantRole === 'owner';
-  const callHost = snapshot.role === 'host';
-  const self = snapshot.participants.find(
-    (participant) => participant.id === snapshot.participantId,
-  );
-  const partner = snapshot.participants.find(
-    (participant) => participant.id !== snapshot.participantId,
-  );
   const ready = !!snapshot.video?.ready;
   const processing = !!snapshot.video?.processing;
   const failed = !!snapshot.video?.failed;
@@ -1041,18 +1034,20 @@ export function WatchRoom({ id }: { id: string }) {
           </section>
           {snapshot.permissions.groupCall ? (
             <CallPanel
-              key={`${id}:${snapshot.participantId}:${callHost ? 'owner' : 'participant'}`}
+              key={`${id}:${snapshot.participantId}`}
               path={path}
-              host={callHost}
-              name={self?.name ?? 'Participant'}
-              partner={partner?.name ?? 'Waiting for another participant'}
-              partnerJoined={!!snapshot.call?.[callHost ? 'guest' : 'host']}
+              name={
+                snapshot.participants.find(
+                  (participant) => participant.id === snapshot.participantId,
+                )?.name ?? 'Participant'
+              }
               connected={connected}
+              maxParticipants={snapshot.maxParticipants}
             />
           ) : (
             <p className={styles.groupCallNotice} role="status">
-              Group audio and video will be available in the media-server phase. Shared playback,
-              chat and reactions support everyone in this room.
+              Group audio and video are not configured on this server yet. Shared playback, chat and
+              reactions remain available to everyone in this room.
             </p>
           )}
           <section ref={chatSection} id="room-chat" className={styles.chat} aria-label="Room chat">

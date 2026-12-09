@@ -19,7 +19,7 @@ import Redis from 'ioredis';
 import { PARTY_SCHEMA } from './party.schema';
 import { startMkvConversion } from './party.media';
 import { PartyTyping } from './party.typing';
-import { PartyCall, callIceServers } from './party.call';
+import { PartySfuService } from './party.sfu';
 import {
   CHUNK_BYTES,
   MAX_VIDEO_BYTES,
@@ -116,7 +116,7 @@ export class PartyService implements OnModuleDestroy {
   private readonly instanceId = randomUUID();
   private readonly redisPublisher?: Redis;
   private readonly redisSubscriber?: Redis;
-  private readonly calls = new PartyCall();
+  private readonly sfu = new PartySfuService();
   private readonly typing = new PartyTyping((id) => this.notify(id));
   private readonly sweep?: ReturnType<typeof setInterval>;
   private closing = false;
@@ -575,7 +575,7 @@ export class PartyService implements OnModuleDestroy {
           manageParticipants: isManager,
           createInvites: isManager,
           closeRoom: member.role === 'owner',
-          groupCall: participants.rows.length <= 2,
+          groupCall: this.sfu.enabled,
         },
         participants: participants.rows.map((participant) => ({
           id: participant.id,
@@ -629,7 +629,6 @@ export class PartyService implements OnModuleDestroy {
         chat: chat.rows.reverse(),
         reactions: recent.rows.reverse(),
         typing: this.typing.snapshot(id),
-        call: this.calls.presence(id),
       };
     });
     // Also restarts interrupted preparation after an API restart. SSE polling
@@ -951,25 +950,25 @@ export class PartyService implements OnModuleDestroy {
     return this.snapshot(id, secret);
   }
 
-  async call(id: string, secret: unknown, body: Record<string, unknown>) {
+  async callToken(id: string, secret: unknown) {
     await this.ready();
+    // Hold the room and participant row locks until the token is minted. This
+    // fences token issuance against a concurrent kick, leave or room close.
     return this.transaction(async (client) => {
       const room = await this.room(client, id, true);
-      const member = await this.member(client, room, secret);
+      const member = await this.member(client, room, secret, true);
       const active = await client.query<{ total: string }>(
         `SELECT count(*) AS total FROM party_participants
          WHERE room_id=$1 AND status='active'`,
         [id],
       );
-      if (Number(active.rows[0]?.total) > 2 && body.leave !== true)
-        throw new ConflictException(
-          'Group audio/video is not enabled yet; room chat and shared playback remain available.',
-        );
-      const role = legacyRole(member.role);
-      const exchange = this.calls.exchange(id, role, body);
-      return body.leave === true
-        ? exchange
-        : { ...exchange, ...callIceServers(id, body.session as string) };
+      if (Number(active.rows[0]?.total) > room.max_participants)
+        throw new ConflictException('This room is already full.');
+      return this.sfu.issueToken(room.id, room.max_participants, {
+        id: member.id,
+        name: member.name,
+        role: member.role,
+      });
     });
   }
 
@@ -1144,6 +1143,7 @@ export class PartyService implements OnModuleDestroy {
         throw new ForbiddenException('Moderators cannot remove another moderator.');
       if (actor.id === target.id)
         throw new ConflictException('Use the leave-room action to leave your own room session.');
+      if (this.sfu.enabled) await this.sfu.removeParticipant(id, target.id);
       await client.query(
         `UPDATE party_participants SET status='kicked',left_at=clock_timestamp()
          WHERE room_id=$1 AND id=$2`,
@@ -1233,6 +1233,7 @@ export class PartyService implements OnModuleDestroy {
       memberId = member.id;
       if (member.role === 'owner')
         throw new ConflictException('Transfer room ownership before leaving.');
+      if (this.sfu.enabled) await this.sfu.removeParticipant(id, member.id);
       await client.query(
         `UPDATE party_participants SET status='left',left_at=clock_timestamp()
          WHERE room_id=$1 AND id=$2`,
@@ -1251,16 +1252,23 @@ export class PartyService implements OnModuleDestroy {
   }
 
   private async cleanup() {
-    this.calls.sweep();
     await this.ready();
     await this.transaction(async (client) => {
-      const stale = await client.query<{ room_id: string }>(
-        `UPDATE party_participants SET status='left',left_at=clock_timestamp()
+      const stale = await client.query<{ room_id: string; id: string }>(
+        `SELECT room_id,id FROM party_participants
          WHERE status='active' AND role <> 'owner'
            AND last_seen_at < clock_timestamp() - interval '5 minutes'
-         RETURNING room_id`,
+         FOR UPDATE SKIP LOCKED`,
       );
       const staleRooms = [...new Set(stale.rows.map((row) => row.room_id))];
+      for (const participant of stale.rows) {
+        if (this.sfu.enabled) await this.sfu.removeParticipant(participant.room_id, participant.id);
+        await client.query(
+          `UPDATE party_participants SET status='left',left_at=clock_timestamp()
+           WHERE room_id=$1 AND id=$2 AND status='active'`,
+          [participant.room_id, participant.id],
+        );
+      }
       for (const roomId of staleRooms) {
         await this.syncLegacyGuest(client, roomId);
         await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [roomId]);
@@ -1270,8 +1278,8 @@ export class PartyService implements OnModuleDestroy {
         'SELECT id, video_version, active_media_id FROM party_rooms WHERE expires_at <= clock_timestamp() FOR UPDATE SKIP LOCKED',
       );
       for (const { id, video_version, active_media_id } of rows) {
+        if (this.sfu.enabled) await this.sfu.deleteRoom(id);
         this.typing.delete(id);
-        this.calls.delete(id);
         // Wait for the process to close, not its database update (which also
         // takes the room lock), before deleting media.
         if (this.conversion?.id === id) await this.conversion.stop();
@@ -1292,6 +1300,7 @@ export class PartyService implements OnModuleDestroy {
     await this.transaction(async (client) => {
       const room = await this.room(client, id, true);
       this.requireOwner(await this.member(client, room, secret));
+      if (this.sfu.enabled) await this.sfu.deleteRoom(id);
       await client.query('UPDATE party_rooms SET expires_at=clock_timestamp() WHERE id=$1', [id]);
     });
     this.notify(id);
@@ -1303,7 +1312,6 @@ export class PartyService implements OnModuleDestroy {
     this.closing = true;
     clearInterval(this.sweep);
     this.typing.clear();
-    this.calls.clear();
     const conversion = this.conversion;
     if (conversion) {
       await conversion.stop();

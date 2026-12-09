@@ -38,9 +38,24 @@ function checkPort(port) {
 }
 
 async function verify(environment) {
-  const [web, api, postgres, redisPort] =
-    environment === 'dev' ? [3000, 3001, 5433, 6380] : [8080, 8081, 5434, 6381];
-  await Promise.all([checkPort(postgres), checkPort(redisPort)]);
+  const [web, api, postgres, redisPort, livekitPort] =
+    environment === 'dev' ? [3000, 3001, 5433, 6380, 7880] : [8080, 8081, 5434, 6381, undefined];
+  await Promise.all([
+    checkPort(postgres),
+    checkPort(redisPort),
+    ...(livekitPort ? [eventually(() => checkPort(livekitPort))] : []),
+  ]);
+  if (environment === 'dev') {
+    const livekitCheck = compose('dev', [
+      'exec',
+      '-T',
+      'api',
+      'sh',
+      '-lc',
+      `cd /workspace/apps/api && node --input-type=module -e 'import { RoomServiceClient } from "livekit-server-sdk"; const client = new RoomServiceClient(process.env.LIVEKIT_URL, process.env.LIVEKIT_API_KEY, process.env.LIVEKIT_API_SECRET); await client.listRooms(); console.log("LiveKit authenticated API OK");'`,
+    ]);
+    assert.match(livekitCheck, /LiveKit authenticated API OK/);
+  }
   const get = (port, path) =>
     fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(10000) });
   const page = await get(web, '/');
@@ -61,7 +76,9 @@ async function verify(environment) {
   for (const service of ['web', 'api']) {
     assert.notEqual(compose(environment, ['exec', '-T', service, 'id', '-u']), '0');
   }
-  console.log(`${environment}: web, API, PostgreSQL, Redis and non-root runtime OK.`);
+  console.log(
+    `${environment}: web, API, PostgreSQL, Redis${livekitPort ? ', authenticated LiveKit SFU API' : ''} and non-root runtime OK.`,
+  );
 }
 
 async function eventually(action) {

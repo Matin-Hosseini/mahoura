@@ -56,7 +56,7 @@ export function CreateRoom() {
               <LuHeart aria-hidden="true" /> Live chat &amp; reactions
             </li>
             <li>
-              <LuVideo aria-hidden="true" /> Private 1:1 voice &amp; video
+              <LuVideo aria-hidden="true" /> Group voice, video &amp; screen sharing
             </li>
           </ul>
         </div>

@@ -1,0 +1,11 @@
+port: 7880
+log_level: warn
+
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+  node_ip: 127.0.0.1
+
+keys:
+  devkey: mahoura-dev-only-livekit-secret-2026-not-for-production

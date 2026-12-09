@@ -70,3 +70,10 @@ pnpm party:smoke dev --mkv
 ```
 
 The smoke test covers capacity validation, reusable and revoked invitations, moderator invitations, role changes, moderator removal, participant leave, participant-attributed chat, legacy two-peer signaling, upload/resume, playback concurrency, SSE, and MKV conversion.
+
+## Phase 3 status
+
+The two-peer P2P call described in this Phase 2 snapshot was superseded by
+[Phase 3 — SFU group media](phase-3-group-media.md). Current builds use LiveKit for
+multi-participant audio, video and screen sharing; the old `PartyCall` SDP/ICE polling
+endpoint is no longer part of the active API.
