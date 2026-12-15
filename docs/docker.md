@@ -4,20 +4,22 @@
 
 Both stacks are independent Compose projects (`mahoura-dev`, `mahoura-prod`), with their own app/data bridges, PostgreSQL and Redis instances, credentials, and named persistent volumes. Never combine the two Compose files with multiple `-f` flags. Do not override the project names with the same `-p` or `COMPOSE_PROJECT_NAME`. BuildKit may reuse dependency layers and build cache; this is not runtime data sharing.
 
-| Service    | Development host port | Production host port | Container port |
-| ---------- | --------------------: | -------------------: | -------------: |
-| Next.js    |                  3000 |                 8080 |           3000 |
-| NestJS     |                  3001 |                 8081 |           3001 |
-| PostgreSQL |                  5433 |                 5434 |           5432 |
-| Redis      |                  6380 |                 6381 |           6379 |
+| Service           | Development host port | Production host port |     Container port |
+| ----------------- | --------------------: | -------------------: | -----------------: |
+| Next.js           |                  3000 |                 8080 |               3000 |
+| NestJS            |                  3001 |                 8081 |               3001 |
+| PostgreSQL        |                  5433 |                 5434 |               5432 |
+| Redis             |                  6380 |                 6381 |               6379 |
+| LiveKit signaling |              7880/TCP |         External SFU |           7880/TCP |
+| LiveKit media     |    7881/TCP, 7882/UDP |         External SFU | 7881/TCP, 7882/UDP |
 
-All published ports bind to 127.0.0.1 by design. The web service connects to the API through the `app` bridge, and only the API is attached to both `app` and `data`. The data bridge is project-scoped, not an `internal: true` network, so loopback DB ports remain available for local tooling. Network names, volume names, and image tags are different between environments. For public testing, Tailscale Funnel listens on its HTTPS port 443 and forwards to the loopback Web port 8080; this is a host-level ingress, not an additional Compose port mapping.
+All published ports bind to 127.0.0.1 by design. The web service connects to the API through the `app` bridge, and only the API is attached to both `app` and `data`. Development also runs a single-node LiveKit SFU on the `app` bridge; its signaling and ICE ports are published to localhost for browser media connections. Production does not bundle an SFU container and must be configured with LiveKit Cloud or a separately deployed LiveKit host. The data bridge is project-scoped, not an `internal: true` network, so loopback DB ports remain available for local tooling. Network names, volume names, and image tags are different between environments. For public testing, Tailscale Funnel listens on its HTTPS port 443 and forwards to the loopback Web port 8080; this is a host-level ingress, not an additional Compose port mapping.
 
 PostgreSQL 18 persists at `/var/lib/postgresql` (not the pre-18 `/var/lib/postgresql/data` mount). Redis uses AOF with every-second fsync and `/data`. Application containers are disposable and non-root; production has no source bind mounts or development dependencies. Images use versioned major tags; their patch versions may change when rebuilding. Record image digests and scan images before actual release.
 
 ## First run
 
-Prerequisites: Docker Desktop running Linux containers, Compose v2.32 or newer, Node 24 for the local scripts, and network access to Docker Hub and npm. Check `docker compose version`. The initial patch introduces `pg`, `ioredis` and `@types/pg`; run `pnpm install --no-frozen-lockfile` once with the pinned pnpm version to resolve the new dependencies, and commit the regenerated `pnpm-lock.yaml` together with the API manifest. After that, use frozen installs.
+Prerequisites: Docker Desktop running Linux containers, Compose v2.32 or newer, Node 24 for the local scripts, and network access to Docker Hub and npm. The development stack pulls the pinned `livekit/livekit-server:v1.13.11` image. Check `docker compose version`. When a feature patch changes workspace dependencies, regenerate `pnpm-lock.yaml` on the host with the pinned pnpm version using `pnpm install --lockfile-only --no-frozen-lockfile`, then run `pnpm install --frozen-lockfile` and commit the lockfile with the manifests. Phase 3 adds `livekit-server-sdk` to the API and `livekit-client` to the Web app.
 
 ```powershell
 pnpm docker:env
@@ -25,7 +27,7 @@ docker compose --env-file .env.dev -f compose.dev.yaml config --quiet
 docker compose --env-file .env.prod -f compose.prod.yaml config --quiet
 ```
 
-The script creates `.env.dev` and `.env.prod` with independent cryptographically random admin, application and Redis passwords. It never overwrites an existing file. The files are gitignored and excluded from the build context and source snapshot. Protect them with host file permissions, especially on Windows. Do not print full interpolated Compose configuration or commit these files.
+The script creates `.env.dev` and `.env.prod` with independent cryptographically random admin, application and Redis passwords. LiveKit development credentials are deliberately defined in `docker/livekit/dev.yaml`; they are local-only test credentials and are not generated or reused in production. It never overwrites an existing file. The files are gitignored and excluded from the build context and source snapshot. Protect them with host file permissions, especially on Windows. Do not print full interpolated Compose configuration or commit these files.
 
 Compose injects credentials as environment variables: Docker administrators can inspect them. This is suitable for the local isolated stacks, not a replacement for a production secret manager. External deployment must inject credentials securely, remove unnecessary database/API port publications, and terminate TLS at an appropriately configured reverse proxy. The development and production databases must not share credentials or volumes.
 
@@ -38,7 +40,7 @@ pnpm docker:dev:up
 pnpm docker:dev:watch
 ```
 
-`docker:dev:up` builds and waits for healthy services. Compose Watch syncs explicitly selected source paths into the two separate application containers. Next.js HMR handles Web changes. For API source changes, Compose Watch uses `sync+restart` and the API runs a one-shot Nest start; this keeps a single API process and avoids overlapping Nest CLI and Compose restart watchers. Windows `node_modules`, `.next`, `.turbo` and `dist` are neither mounted nor selected for sync. Dependency manifests and lockfile edits trigger a rebuild. Changes outside watched paths require a rebuild to reach the containers. Update the Dockerfile manifest COPY list and watch rebuild triggers when adding a workspace. Restart Watch after editing Compose rules; apply runtime configuration changes with `pnpm docker:dev:up` and rebuild when image contents change. Recreating a container from an old image discards its previously synced files; start Watch again to sync the configured paths.
+`docker:dev:up` builds and waits for healthy services. Compose Watch syncs explicitly selected source paths into the two separate application containers. The LiveKit container is an independent media server and does not watch application source. Next.js HMR handles Web changes. For API source changes, Compose Watch uses `sync+restart` and the API runs a one-shot Nest start; this keeps a single API process and avoids overlapping Nest CLI and Compose restart watchers. Windows `node_modules`, `.next`, `.turbo` and `dist` are neither mounted nor selected for sync. Dependency manifests and lockfile edits trigger a rebuild. Changes outside watched paths require a rebuild to reach the containers. Update the Dockerfile manifest COPY list and watch rebuild triggers when adding a workspace. Restart Watch after editing Compose rules; apply runtime configuration changes with `pnpm docker:dev:up` and rebuild when image contents change. Recreating a container from an old image discards its previously synced files; start Watch again to sync the configured paths.
 
 To install a dependency, update the workspace manifest and lockfile together using the pinned pnpm version on the host, then let Watch rebuild. Do not modify a container's manifest as a substitute for committing the lockfile.
 
@@ -88,9 +90,39 @@ The Web service is published only on `127.0.0.1:8080`. The API (`127.0.0.1:8081`
 
 PostgreSQL 18 persists at `/var/lib/postgresql` (not the pre-18 `/var/lib/postgresql/data` mount). Redis uses AOF with every-second fsync and `/data`. PostgreSQL creates a dedicated non-superuser application role on first initialization. The application role may create tables in `public`; the product schema is initialized by the API at runtime. There is no separate migration runner yet.
 
+## LiveKit SFU configuration
+
+The development stack includes a single LiveKit node. The API uses the private address
+`http://livekit:7880`; the browser uses `ws://127.0.0.1:7880`. UDP mux on 7882 is mapped
+to localhost for local browser testing, and TCP fallback is mapped on 7881. This is a
+development-only network configuration; it is not suitable for remote users. The local
+LiveKit API key and secret are fixed, public development credentials shared by the API and
+`docker/livekit/dev.yaml`. The secret is at least 32 characters to satisfy LiveKit's server
+validation. Never reuse these values outside local development.
+
+Production Compose deliberately does not start a LiveKit container. Configure the API
+environment with `LIVEKIT_URL`, `LIVEKIT_PUBLIC_URL`, `LIVEKIT_API_KEY`,
+`LIVEKIT_API_SECRET` and optionally `LIVEKIT_TOKEN_TTL_SECONDS`. Use an HTTPS endpoint
+for the server API URL where required and a `wss://` browser endpoint. Keep the API secret
+in a production secret manager; never put it in `NEXT_PUBLIC_*` variables or the web
+container.
+
+For self-hosting, deploy LiveKit separately with a stable public IP/domain, TLS termination,
+and the documented ICE TCP/UDP firewall ports. A typical deployment exposes WSS through
+443, WebRTC TCP fallback on 7881 and UDP media on 50000–60000 (or a configured UDP mux).
+TURN may be needed for restrictive networks. See the [LiveKit self-hosting port guide](https://docs.livekit.io/transport/self-hosting/ports-firewall/).
+
+**Tailscale Funnel publishes only the web/API-over-HTTPS path. It does not forward the
+LiveKit UDP media plane.** A Funnel URL alone therefore does not make group calls reachable
+from the public internet; use LiveKit Cloud or separately expose the SFU and its ICE ports.
+
+When LiveKit is not configured in production, room playback and chat remain available but
+group media is disabled. `/health/ready` intentionally does not fail when the optional media
+provider is down; this keeps the Watch Party data plane available during an SFU outage.
+
 ## Public HTTPS link without buying a domain
 
-For the requested two-person internet test, use **Tailscale Funnel** from the Windows host. It gives the production Web container a public HTTPS address under Tailscale's automatically assigned `*.ts.net` hostname. You do not need to buy or configure your own domain, expose your home router, obtain a static public IP, or configure port forwarding.
+For a public HTTPS test of the MaHoura web application, use **Tailscale Funnel** from the Windows host. It gives the production Web container a public HTTPS address under Tailscale's automatically assigned `*.ts.net` hostname. You do not need to buy or configure your own domain, expose your home router, obtain a static public IP, or configure port forwarding.
 
 The Tailscale client runs on the Windows host, not in the application containers. It forwards public HTTPS traffic to the loopback-only Web port `127.0.0.1:8080`; API, PostgreSQL and Redis remain private. The guest only needs a browser and does not need a Tailscale account or client.
 
@@ -129,7 +161,7 @@ Do not use `down -v` unless you intentionally want to delete the production data
 - The Funnel URL is publicly reachable by anyone who has it. Room contents still require the one-time room invitation, but the landing page itself is public and anyone who discovers the base URL can open it. Share only the room invite with the intended guest.
 - The host computer, Docker Desktop, production containers and Tailscale must remain running. Turning off Funnel or shutting down the host makes the link unavailable.
 - Funnel has non-configurable bandwidth limits. This is suitable for a private test, not a permanent public media-hosting service.
-- WebRTC media is peer-to-peer where NAT allows it. The API has a default STUN server; some restrictive networks may require a TURN service. Configure `PARTY_CALL_TURN_URL` and `PARTY_CALL_TURN_SECRET` for Coturn REST credentials (preferred), then recreate the API container. Static `PARTY_CALL_TURN_USERNAME` / `PARTY_CALL_TURN_PASSWORD` remain supported for compatibility. See [Watch party TURN setup](watch-party.md#private-voice-and-video-lounge).
+- Group WebRTC media is relayed through LiveKit, not directly peer-to-peer. The public web URL does not expose the SFU; configure a separately reachable LiveKit endpoint and ICE ports as described in [LiveKit SFU configuration](#livekit-sfu-configuration).
 - A raw `http://<public-ip>:8080` link is deliberately not the recommended route: it is not a secure context for browser camera/microphone permissions. Direct-IP HTTPS would additionally require a publicly reachable address, router/firewall configuration and automated certificate issuance/renewal.
 
 Cloudflare Quick Tunnels are not used here because Cloudflare documents that they do not support Server-Sent Events, while this app uses SSE for room updates. Tailscale Funnel is used as the HTTPS reverse proxy instead.

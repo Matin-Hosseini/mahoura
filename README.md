@@ -1,6 +1,6 @@
 # Mahoura Party
 
-**Mahoura Party** is a private watch-party project for watching videos together from separate locations. The first watch-party feature includes private two-person rooms, host-uploaded sequential movies, synchronized playback, live chat with typing indicators, and reactions.
+**Mahoura Party** is a private watch-party project for watching videos together from separate locations. The first watch-party feature includes private multi-participant rooms (up to 8 people), host-uploaded sequential movies, synchronized playback, live chat with typing indicators, and reactions.
 
 The host uploads a video to the environment-specific media volume. Only authorized room members can stream it. Upload and share only media you have permission to share. See [Watch party](docs/watch-party.md) for the workflow, limits, and tests.
 
@@ -10,7 +10,8 @@ The host uploads a video to the environment-specific media volume. Only authoriz
 - **Web**: Next.js, React, TypeScript
 - **API**: NestJS, TypeScript
 - **Data**: PostgreSQL 18 + Redis 8 (isolated development and production stacks)
-- **Realtime**: server-sent events (SSE) + HTTP commands, PostgreSQL room state
+- **Realtime**: server-sent events (SSE) + HTTP commands, PostgreSQL room state, Redis fan-out
+- **Group media**: LiveKit SFU for multi-participant audio, video and screen sharing
 - **Quality**: ESLint, Prettier, Husky, lint-staged, Commitlint
 - **Tests**: Vitest + Testing Library (web); Jest + Supertest (API)
 
@@ -55,14 +56,14 @@ Useful development operations:
 ```powershell
 pnpm docker:dev:build   # rebuild images after dependency / Dockerfile changes
 pnpm docker:dev:up      # apply rebuilt images and start the stack
-pnpm docker:dev:logs    # follow web and API logs
+pnpm docker:dev:logs    # follow web, API and LiveKit logs
 pnpm docker:dev:smoke   # container health / runtime smoke checks
-pnpm party:smoke dev    # authenticated room, upload, playback and signaling API flow
+pnpm party:smoke dev    # authenticated rooms, invitations, RBAC, SFU tokens and playback
 pnpm party:smoke dev --mkv
 pnpm docker:dev:down    # stop containers; preserves database, Redis and media volumes
 ```
 
-Open http://localhost:3000, enter your name and create a room. Send the invitation link to your guest. Neither person needs a password. Keep the application on localhost or a private network accessible only to the two participants.
+Open http://localhost:3000, enter your name and create a room. Send the invitation link to your guest. Neither person needs a password. Keep the application on localhost or a private network accessible only to invited participants.
 
 Production-mode build (separate images, containers, credentials and volumes; may run alongside development):
 
@@ -107,6 +108,6 @@ Browser-based E2E with Playwright is **temporarily disabled** because the browse
 
 For Git Flow, Conventional Commits, test strategy, CI details and snapshot security notes, see [Development workflow](docs/development.md).
 
-## Multi-participant rooms
+## Multi-participant rooms and group media
 
-MaHoura supports private watch rooms with up to 8 participants, owner/moderator/participant roles, revocable usage-limited invitations, participant management, and Redis-backed cross-instance SSE notifications. Group audio/video is not enabled yet; the existing WebRTC call remains 1:1 until the SFU/media-server phase. See [Phase 2 — Multi-participant rooms](docs/phase-2-multi-participant.md).
+MaHoura supports private watch rooms with up to 8 participants, owner/moderator/participant roles, revocable usage-limited invitations, participant management, and Redis-backed cross-instance SSE notifications. Audio, video and screen sharing use a LiveKit SFU; the application API issues short-lived room-scoped credentials and retains authority over room membership. See [Phase 2 — Multi-participant rooms](docs/phase-2-multi-participant.md) and [Phase 3 — SFU group media](docs/phase-3-group-media.md).

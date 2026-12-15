@@ -20,7 +20,7 @@
     "docker:dev:build": "docker compose --env-file .env.dev -f compose.dev.yaml build",
     "docker:dev:up": "docker compose --env-file .env.dev -f compose.dev.yaml up -d --build --wait --wait-timeout 300",
     "docker:dev:watch": "docker compose --env-file .env.dev -f compose.dev.yaml watch --no-up",
-    "docker:dev:logs": "docker compose --env-file .env.dev -f compose.dev.yaml logs -f --tail=100 web api",
+    "docker:dev:logs": "docker compose --env-file .env.dev -f compose.dev.yaml logs -f --tail=100 web api livekit",
     "docker:dev:down": "docker compose --env-file .env.dev -f compose.dev.yaml down",
     "docker:dev:smoke": "node scripts/docker-smoke.mjs dev",
     "docker:prod:build": "docker compose --env-file .env.prod -f compose.prod.yaml build",

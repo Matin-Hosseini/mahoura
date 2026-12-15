@@ -26,10 +26,11 @@
     "@nestjs/common": "^12.0.1",
     "@nestjs/core": "^12.0.1",
     "@nestjs/platform-express": "^12.0.1",
-    "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.1",
+    "ioredis": "^5.8.1",
+    "livekit-server-sdk": "2.20.1",
     "pg": "^8.16.3",
-    "ioredis": "^5.8.1"
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1"
   },
   "devDependencies": {
     "@nestjs/cli": "^12.0.0",

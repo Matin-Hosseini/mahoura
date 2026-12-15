@@ -106,6 +106,27 @@ services:
         - action: rebuild
           path: .dockerignore
 
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    command: ['--config', '/etc/livekit.yaml']
+    restart: 'no'
+    stop_grace_period: 30s
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - '127.0.0.1:7880:7880/tcp'
+      - '127.0.0.1:7881:7881/tcp'
+      - '127.0.0.1:7882:7882/udp'
+    volumes:
+      - ./docker/livekit/dev.yaml:/etc/livekit.yaml:ro
+    networks: [app]
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+
   api:
     <<: *app
     image: mahoura-api:dev
@@ -128,13 +149,11 @@ services:
       REDIS_PORT: '6379'
       REDIS_PASSWORD: ${DEV_REDIS_PASSWORD:?Run node scripts/init-docker-env.mjs first}
       PARTY_MEDIA_DIR: /var/lib/mahoura/media
-      PARTY_CALL_STUN_URL: ${PARTY_CALL_STUN_URL-stun:stun.l.google.com:19302}
-      PARTY_CALL_TURN_URL: ${PARTY_CALL_TURN_URL:-}
-      PARTY_CALL_TURN_USERNAME: ${PARTY_CALL_TURN_USERNAME:-}
-      PARTY_CALL_TURN_PASSWORD: ${PARTY_CALL_TURN_PASSWORD:-}
-      PARTY_CALL_TURN_SECRET: ${PARTY_CALL_TURN_SECRET:-}
-      PARTY_CALL_TURN_TTL_SECONDS: ${PARTY_CALL_TURN_TTL_SECONDS:-3600}
-      PARTY_CALL_ICE_TRANSPORT_POLICY: ${PARTY_CALL_ICE_TRANSPORT_POLICY:-all}
+      LIVEKIT_URL: http://livekit:7880
+      LIVEKIT_PUBLIC_URL: ws://127.0.0.1:7880
+      LIVEKIT_API_KEY: devkey
+      LIVEKIT_API_SECRET: mahoura-dev-only-livekit-secret-2026-not-for-production
+      LIVEKIT_TOKEN_TTL_SECONDS: '60'
     ports:
       - '127.0.0.1:3001:3001'
     depends_on:
@@ -142,6 +161,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      livekit:
+        condition: service_started
     volumes:
       - media_data:/var/lib/mahoura/media
     networks: [app, data]

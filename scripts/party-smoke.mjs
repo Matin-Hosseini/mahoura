@@ -57,6 +57,25 @@ const cookie = (response) => {
   return value.split(';')[0];
 };
 
+function assertSfuCredential(result, roomId, participantId) {
+  assert.equal(result.provider, 'livekit');
+  assert.match(result.url, /^wss?:\/\//);
+  assert.equal(result.room, `mahoura-${roomId}`);
+  assert.equal(result.identity, participantId);
+  assert(result.expiresAt);
+  const parts = result.token.split('.');
+  assert.equal(parts.length, 3, 'LiveKit credential is a JWT');
+  const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  const now = Math.floor(Date.now() / 1000);
+  assert.equal(claims.sub, participantId);
+  assert.equal(claims.video?.room, result.room);
+  assert.equal(claims.video?.roomJoin, true);
+  assert.equal(claims.video?.canPublish, true);
+  assert.equal(claims.video?.canSubscribe, true);
+  assert.equal(claims.video?.canPublishData, false);
+  assert(claims.exp > now && claims.exp <= now + 600, 'Short-lived media token');
+}
+
 async function waitFor(reader, predicate) {
   const decoder = new TextDecoder();
   let pending = '';
@@ -97,16 +116,49 @@ try {
   smallRoom = `/${smallId}`;
   smallHost = cookie(smallCreated);
   const smallInitial = await json(smallRoom, { cookie: smallHost });
+  const mediaEnabled = smallInitial.permissions.groupCall === true;
+  if (mediaEnabled) {
+    const smallHostMedia = await json(`${smallRoom}/call/token`, {
+      method: 'POST',
+      cookie: smallHost,
+      json: {},
+    });
+    assertSfuCredential(smallHostMedia, smallId, smallInitial.participantId);
+  } else {
+    await call(`${smallRoom}/call/token`, {
+      method: 'POST',
+      cookie: smallHost,
+      json: {},
+      status: 503,
+    });
+  }
   const spareInvite = await json(`${smallRoom}/invites`, {
     method: 'POST',
     cookie: smallHost,
     json: { maxUses: 1 },
     status: 201,
   });
-  await call(`${smallRoom}/join`, {
+  const smallGuestJoin = await call(`${smallRoom}/join`, {
     method: 'POST',
     json: { invite: smallInitial.invite, name: 'Capacity Guest' },
   });
+  const smallGuest = cookie(smallGuestJoin);
+  const smallGuestState = await json(smallRoom, { cookie: smallGuest });
+  if (mediaEnabled) {
+    const smallGuestMedia = await json(`${smallRoom}/call/token`, {
+      method: 'POST',
+      cookie: smallGuest,
+      json: {},
+    });
+    assertSfuCredential(smallGuestMedia, smallId, smallGuestState.participantId);
+  } else {
+    await call(`${smallRoom}/call/token`, {
+      method: 'POST',
+      cookie: smallGuest,
+      json: {},
+      status: 503,
+    });
+  }
   await call(`${smallRoom}/join`, {
     method: 'POST',
     json: { invite: spareInvite.invite, name: 'Over Capacity' },
@@ -123,6 +175,8 @@ try {
   room = `/${(await created.json()).id}`;
   host = cookie(created);
   const initial = await json(room, { cookie: host });
+  const mediaEnabledForRoom = initial.permissions.groupCall === true;
+  assert.equal(mediaEnabledForRoom, mediaEnabled);
   assert.equal(initial.role, 'host');
   assert(initial.invite);
   assert.equal(initial.maxParticipants, 8);
@@ -141,48 +195,38 @@ try {
   const guest = cookie(joined);
   assert.notEqual(guest, host);
   assert.equal((await json(room, { cookie: guest })).role, 'guest');
-  // The actual media travels over WebRTC; verify signaling access and isolation here.
-  const callPath = `${room}/call`;
-  const hostSignal = {
-    session: randomUUID(),
-    pair: null,
-    mic: false,
-    camera: false,
-    restartRequested: false,
-    description: null,
-    candidates: [],
-  };
-  const guestSignal = { ...hostSignal, session: randomUUID() };
-  const exchange = (cookie, body) => json(callPath, { method: 'POST', cookie, json: body });
-  await call(callPath, { method: 'POST', json: hostSignal, status: 401 });
-  assert.equal((await exchange(host, hostSignal)).pair, null);
-  const paired = await exchange(guest, guestSignal);
-  assert(paired.pair);
-  assert.equal((await json(room, { cookie: host })).call.guest, true);
-  const offer = { type: 'offer', sdp: 'v=0\r\n' };
-  await exchange(host, { ...hostSignal, pair: paired.pair, description: offer, mic: true });
-  assert.deepEqual(
-    (await exchange(guest, { ...guestSignal, pair: paired.pair })).peer.description,
-    offer,
-  );
-  await exchange(guest, { ...guestSignal, pair: paired.pair, restartRequested: true });
-  assert.equal(
-    (await exchange(host, { ...hostSignal, pair: paired.pair })).peer.restartRequested,
-    true,
-  );
-  await exchange(host, { ...hostSignal, pair: paired.pair, restartRequested: false });
-  assert.equal(
-    (await exchange(guest, { ...guestSignal, pair: paired.pair })).peer.restartRequested,
-    false,
-  );
-  await call(callPath, {
-    method: 'POST',
-    cookie: host,
-    json: { ...hostSignal, session: randomUUID() },
-    status: 409,
-  });
-  assert.equal((await exchange(host, hostSignal)).peer.mic, false);
-  console.log(`${mode}: authenticated call signaling, ICE-restart requests and pairing OK.`);
+  // The API mints short-lived LiveKit credentials only for authenticated members.
+  await call(`${room}/call/token`, { method: 'POST', json: {}, status: 401 });
+  const roomId = room.slice(1);
+  if (mediaEnabledForRoom) {
+    const hostMedia = await json(`${room}/call/token`, {
+      method: 'POST',
+      cookie: host,
+      json: {},
+    });
+    const guestMedia = await json(`${room}/call/token`, {
+      method: 'POST',
+      cookie: guest,
+      json: {},
+    });
+    assertSfuCredential(hostMedia, roomId, initial.participantId);
+    assertSfuCredential(guestMedia, roomId, (await json(room, { cookie: guest })).participantId);
+    console.log(`${mode}: authenticated LiveKit SFU credentials and room isolation OK.`);
+  } else {
+    await call(`${room}/call/token`, {
+      method: 'POST',
+      cookie: host,
+      json: {},
+      status: 503,
+    });
+    await call(`${room}/call/token`, {
+      method: 'POST',
+      cookie: guest,
+      json: {},
+      status: 503,
+    });
+    console.log(`${mode}: group media is intentionally disabled without LiveKit configuration.`);
+  }
 
   // Multi-participant membership, invitations and role-based management.
   const moderatorInvite = await json(`${room}/invites`, {
@@ -208,11 +252,42 @@ try {
   const thirdMember = cookie(thirdJoin);
   const multi = await json(room, { cookie: host });
   assert.equal(multi.participants.length, 4);
-  assert.equal(multi.permissions.groupCall, false);
-  assert.equal(multi.call.guest, true);
-  await exchange(guest, { session: guestSignal.session, leave: true });
-  await exchange(host, { session: hostSignal.session, leave: true });
-  assert.deepEqual((await json(room, { cookie: host })).call, { host: false, guest: false });
+  assert.equal(multi.permissions.groupCall, mediaEnabledForRoom);
+  if (mediaEnabledForRoom) {
+    const moderatorMedia = await json(`${room}/call/token`, {
+      method: 'POST',
+      cookie: moderator,
+      json: {},
+    });
+    const thirdMedia = await json(`${room}/call/token`, {
+      method: 'POST',
+      cookie: thirdMember,
+      json: {},
+    });
+    assertSfuCredential(
+      moderatorMedia,
+      roomId,
+      (await json(room, { cookie: moderator })).participantId,
+    );
+    assertSfuCredential(
+      thirdMedia,
+      roomId,
+      (await json(room, { cookie: thirdMember })).participantId,
+    );
+  } else {
+    await call(`${room}/call/token`, {
+      method: 'POST',
+      cookie: moderator,
+      json: {},
+      status: 503,
+    });
+    await call(`${room}/call/token`, {
+      method: 'POST',
+      cookie: thirdMember,
+      json: {},
+      status: 503,
+    });
+  }
   assert.equal(
     multi.participants.find((person) => person.name === 'Smoke Moderator').role,
     'moderator',
@@ -246,6 +321,21 @@ try {
   const fourthMember = cookie(fourthJoin);
   const fourthState = await json(room, { cookie: fourthMember });
   assert.equal(fourthState.participants.length, 5);
+  if (mediaEnabledForRoom) {
+    const fourthMedia = await json(`${room}/call/token`, {
+      method: 'POST',
+      cookie: fourthMember,
+      json: {},
+    });
+    assertSfuCredential(fourthMedia, roomId, fourthState.participantId);
+  } else {
+    await call(`${room}/call/token`, {
+      method: 'POST',
+      cookie: fourthMember,
+      json: {},
+      status: 503,
+    });
+  }
   const fourthParticipant = fourthState.participants.find(
     (person) => person.name === 'Fourth person',
   );
@@ -284,6 +374,12 @@ try {
     cookie: moderator,
   });
   await call(room, { cookie: thirdMember, status: 401 });
+  await call(`${room}/call/token`, {
+    method: 'POST',
+    cookie: thirdMember,
+    json: {},
+    status: 401,
+  });
   const revokedInvite = await json(`${room}/invites`, {
     method: 'POST',
     cookie: host,
@@ -298,12 +394,6 @@ try {
   });
   await call(`${room}/leave`, { method: 'POST', cookie: fourthMember, json: {} });
   await call(room, { cookie: fourthMember, status: 401 });
-  await call(`${room}/call`, {
-    method: 'POST',
-    cookie: host,
-    json: hostSignal,
-    status: 409,
-  });
   await call(`${room}/video?v=0`, { status: 401 });
   await playbackCommand(guest, { playing: true, position: 0, version: 0 }, { status: 409 });
   await call(`${room}/playback`, {
@@ -628,8 +718,11 @@ try {
   await json(room, { method: 'DELETE', cookie: host });
   await call(room, { cookie: guest, status: 404 });
   room = undefined;
+  const mediaStatus = mediaEnabledForRoom
+    ? 'authenticated LiveKit SFU tokens'
+    : 'media disabled by configuration';
   console.log(
-    `${mode}: multi-participant rooms, capacity, reusable and revocable invites, RBAC, participant removal/leave, authenticated call signaling, versioned media access, upload/resume, sequential films, persistent playlist, reorder/remove, byte ranges, optimistic playback conflicts, shared SSE playback, typing, chat attribution, reactions and cleanup OK.`,
+    `${mode}: multi-participant rooms, capacity, reusable and revocable invites, RBAC, participant removal/leave, ${mediaStatus}, versioned media access, upload/resume, sequential films, persistent playlist, reorder/remove, byte ranges, optimistic playback conflicts, shared SSE playback, typing, chat attribution, reactions and cleanup OK.`,
   );
   if (process.argv.includes('--mkv')) {
     const mkv = Buffer.from(

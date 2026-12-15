@@ -53,3 +53,29 @@ describe('PartyController SSE lifecycle', () => {
     expect(stop).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('PartyController SFU token endpoint', () => {
+  it('passes the room-scoped cookie to the authenticated LiveKit token service', async () => {
+    const roomId = '550e8400-e29b-41d4-a716-446655440000';
+    const secret = 'a'.repeat(43);
+    const result = {
+      provider: 'livekit',
+      url: 'wss://media.example.test',
+      room: `mahoura-${roomId}`,
+      identity: 'participant-id',
+      token: 'signed-token',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const callToken = jest.fn().mockResolvedValue(result);
+    const party = { callToken } as unknown as PartyService;
+    const controller = new PartyController(party);
+
+    await expect(
+      controller.callToken(roomId, {
+        headers: { cookie: `mahoura_room_${roomId}=${secret}` },
+      } as Request),
+    ).resolves.toEqual(result);
+
+    expect(callToken).toHaveBeenCalledWith(roomId, secret);
+  });
+});

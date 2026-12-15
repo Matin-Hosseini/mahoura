@@ -1,191 +1,209 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { randomUUID } from 'node:crypto';
-import { CallClient, emptyCall, type CallView } from './call-client';
 
-function fakeTrack(kind: 'audio' | 'video') {
-  return { kind, stop: vi.fn(), onended: null };
-}
-
-class FakeStream {
-  constructor(private readonly tracks: unknown[] = []) {}
-  getTracks() {
-    return this.tracks;
-  }
-}
-
-class FakePeerConnection {
-  static instances: FakePeerConnection[] = [];
-  connectionState = 'new';
-  signalingState = 'stable';
-  localDescription: RTCSessionDescriptionInit | null = null;
-  remoteDescription: RTCSessionDescriptionInit | null = null;
-  ontrack: ((event: RTCTrackEvent) => void) | null = null;
-  onicecandidate: ((event: RTCPeerConnectionIceEvent) => void) | null = null;
-  onconnectionstatechange: (() => void) | null = null;
-  readonly offers: (RTCOfferOptions | undefined)[] = [];
-  readonly restartIce = vi.fn();
-  readonly setConfiguration = vi.fn();
-  readonly transceivers = (['audio', 'video'] as const).map((kind) => ({
-    receiver: { track: { kind } },
-    sender: { replaceTrack: vi.fn().mockResolvedValue(undefined) },
-    direction: 'sendrecv',
-  }));
-
-  constructor(readonly configuration: RTCConfiguration) {
-    FakePeerConnection.instances.push(this);
-  }
-
-  addTransceiver(kind: 'audio' | 'video') {
-    return this.transceivers.find((transceiver) => transceiver.receiver.track.kind === kind)!;
-  }
-
-  getTransceivers() {
-    return this.transceivers;
-  }
-
-  async createOffer(options?: RTCOfferOptions) {
-    this.offers.push(options);
-    return { type: 'offer', sdp: `v=0\r\n${this.offers.length}` } as RTCSessionDescriptionInit;
-  }
-
-  async createAnswer() {
-    return { type: 'answer', sdp: 'v=0\r\nanswer' } as RTCSessionDescriptionInit;
-  }
-
-  async setLocalDescription(description: RTCSessionDescriptionInit) {
-    this.localDescription = description;
-    this.signalingState = description.type === 'offer' ? 'have-local-offer' : 'stable';
-  }
-
-  async setRemoteDescription(description: RTCSessionDescriptionInit) {
-    this.remoteDescription = description;
-    this.signalingState = 'stable';
-  }
-
-  async addIceCandidate() {}
-  close() {
-    this.connectionState = 'closed';
-  }
-}
-
-function setup() {
-  let view: CallView = emptyCall;
-  const getUserMedia = vi.fn();
-  vi.stubGlobal('MediaStream', FakeStream);
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')));
-  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
-  const client = new CallClient('/call', true, (next) => {
-    view = next;
+const mocks = vi.hoisted(() => {
+  const handlers = new Map<string, (...args: unknown[]) => void>();
+  const localParticipant = {
+    isMicrophoneEnabled: false,
+    isCameraEnabled: false,
+    isScreenShareEnabled: false,
+    setMicrophoneEnabled: vi.fn(async (enabled: boolean) => {
+      localParticipant.isMicrophoneEnabled = enabled;
+    }),
+    setCameraEnabled: vi.fn(async (enabled: boolean) => {
+      localParticipant.isCameraEnabled = enabled;
+    }),
+    setScreenShareEnabled: vi.fn(async (enabled: boolean) => {
+      localParticipant.isScreenShareEnabled = enabled;
+    }),
+  };
+  const room = {
+    localParticipant,
+    remoteParticipants: new Map(),
+    canPlaybackAudio: true,
+    connect: vi.fn().mockResolvedValue(undefined),
+    disconnect: vi.fn(),
+    startAudio: vi.fn().mockResolvedValue(undefined),
+    on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+      handlers.set(event, handler);
+      return room;
+    }),
+  };
+  // Room is instantiated with `new`; use a constructable implementation.
+  const Room = vi.fn(function RoomMock() {
+    return room;
   });
-  return { client, getUserMedia, view: () => view };
-}
-
-afterEach(() => {
-  FakePeerConnection.instances = [];
-  vi.unstubAllGlobals();
+  return { handlers, localParticipant, room, Room };
 });
 
-describe('CallClient device lifecycle', () => {
-  it('publishes the initial waiting status after the first signaling response', async () => {
-    const { client, view } = setup();
+vi.mock('livekit-client', () => ({
+  Room: mocks.Room,
+  RoomEvent: {
+    ParticipantConnected: 'participantConnected',
+    ParticipantDisconnected: 'participantDisconnected',
+    TrackPublished: 'trackPublished',
+    TrackUnpublished: 'trackUnpublished',
+    TrackSubscribed: 'trackSubscribed',
+    TrackUnsubscribed: 'trackUnsubscribed',
+    TrackMuted: 'trackMuted',
+    TrackUnmuted: 'trackUnmuted',
+    LocalTrackPublished: 'localTrackPublished',
+    LocalTrackUnpublished: 'localTrackUnpublished',
+    ActiveSpeakersChanged: 'activeSpeakersChanged',
+    AudioPlaybackStatusChanged: 'audioPlaybackChanged',
+    Reconnecting: 'reconnecting',
+    SignalReconnecting: 'signalReconnecting',
+    Reconnected: 'reconnected',
+    ConnectionStateChanged: 'connectionStateChanged',
+    Disconnected: 'disconnected',
+  },
+  ConnectionState: {
+    Connected: 'connected',
+    Connecting: 'connecting',
+    Disconnected: 'disconnected',
+    Reconnecting: 'reconnecting',
+    SignalReconnecting: 'signalReconnecting',
+  },
+}));
 
-    client.start();
+import { CallClient, emptyCall } from './call-client';
 
-    expect(view().status).toBe('idle');
-    await vi.waitFor(() => expect(view().status).toBe('waiting'));
-    client.stop();
-  });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  mocks.handlers.clear();
+  mocks.localParticipant.isMicrophoneEnabled = false;
+  mocks.localParticipant.isCameraEnabled = false;
+  mocks.localParticipant.isScreenShareEnabled = false;
+  mocks.room.remoteParticipants.clear();
+  mocks.room.canPlaybackAudio = true;
+});
 
-  it('only captures explicitly selected devices and releases them independently', async () => {
-    const { client, getUserMedia, view } = setup();
-    const audio = fakeTrack('audio');
-    const video = fakeTrack('video');
-    expect(getUserMedia).not.toHaveBeenCalled();
-    getUserMedia.mockResolvedValueOnce(new FakeStream([audio]));
-    await client.toggle('audio');
-    expect(getUserMedia).toHaveBeenLastCalledWith({
-      audio: expect.objectContaining({ echoCancellation: true }),
-      video: false,
-    });
-    expect(view().mic).toBe(true);
-    expect(view().camera).toBe(false);
-    getUserMedia.mockResolvedValueOnce(new FakeStream([video]));
-    await client.toggle('video');
-    expect(view().camera).toBe(true);
-    await client.toggle('audio');
-    expect(audio.stop).toHaveBeenCalledOnce();
-    expect(video.stop).not.toHaveBeenCalled();
-    expect(view().mic).toBe(false);
-    expect(view().camera).toBe(true);
-    client.stop();
-    expect(video.stop).toHaveBeenCalledOnce();
-    expect(view()).toEqual(emptyCall);
-  });
-
-  it('stops a late permission result after leaving', async () => {
-    const { client, getUserMedia, view } = setup();
-    const track = fakeTrack('video');
-    let resolveCapture!: (stream: FakeStream) => void;
-    getUserMedia.mockReturnValue(
-      new Promise<FakeStream>((resolve) => {
-        resolveCapture = resolve;
-      }),
+describe('LiveKit CallClient', () => {
+  it('requests a short-lived media credential and connects to the configured SFU', async () => {
+    const fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          provider: 'livekit',
+          url: 'ws://localhost:7880',
+          token: 'x'.repeat(48),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
     );
-    const pending = client.toggle('video');
+    vi.stubGlobal('fetch', fetch);
+    const changed = vi.fn();
+    const client = new CallClient('/api/party/rooms/room-id', changed);
+
+    await client.start();
+
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/party/rooms/room-id/call/token',
+      expect.objectContaining({ method: 'POST', cache: 'no-store' }),
+    );
+    expect(mocks.room.connect).toHaveBeenCalledWith('ws://localhost:7880', 'x'.repeat(48), {
+      autoSubscribe: true,
+    });
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'connected' }));
     client.stop();
-    resolveCapture(new FakeStream([track]));
-    await pending;
-    expect(track.stop).toHaveBeenCalledOnce();
-    expect(view()).toEqual(emptyCall);
+    expect(mocks.room.disconnect).toHaveBeenCalledWith(true);
   });
 
-  it('handles denied permission without starting a device', async () => {
-    const { client, getUserMedia, view } = setup();
-    getUserMedia.mockRejectedValue(new DOMException('Denied', 'NotAllowedError'));
-    await client.toggle('audio');
-    expect(view().mic).toBe(false);
-    expect(view().pending).toBeNull();
-    expect(view().error).toMatch(/Allow microphone access/);
-    client.stop();
-  });
-
-  it('restarts ICE with a fresh offer after the host peer connection fails', async () => {
-    const pair = randomUUID();
-    const { client, view } = setup();
-    vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+  it('publishes and stops microphone, camera and screen-share tracks independently', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(
         new Response(
           JSON.stringify({
-            pair,
-            peer: null,
-            iceServers: [{ urls: ['stun:stun.example.test:3478'] }],
-            iceTransportPolicy: 'all',
+            provider: 'livekit',
+            url: 'ws://localhost:7880',
+            token: 'x'.repeat(48),
           }),
-          { headers: { 'Content-Type': 'application/json' } },
+          { status: 200 },
         ),
       ),
     );
+    const changed = vi.fn();
+    const client = new CallClient('/api/party/rooms/room-id', changed);
+    await client.start();
 
-    client.start();
-    await vi.waitFor(() => expect(view().status).toBe('connecting'));
-    const peer = FakePeerConnection.instances[0];
-    if (!peer) throw new Error('Fake peer connection was not created.');
-    expect(peer.configuration.iceServers).toEqual([{ urls: ['stun:stun.example.test:3478'] }]);
+    await client.toggle('audio');
+    expect(mocks.localParticipant.setMicrophoneEnabled).toHaveBeenLastCalledWith(true);
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ mic: true }));
 
-    // A real host receives the guest answer before an established connection
-    // can later fail. Move the fake signaling state to the stable equivalent.
-    peer.signalingState = 'stable';
-    peer.connectionState = 'failed';
-    peer.onconnectionstatechange?.();
+    await client.toggle('video');
+    expect(mocks.localParticipant.setCameraEnabled).toHaveBeenLastCalledWith(true);
 
-    await vi.waitFor(() => expect(peer.restartIce).toHaveBeenCalledOnce());
-    await vi.waitFor(() => expect(peer.offers).toContainEqual({ iceRestart: true }));
-    expect(peer.setConfiguration).toHaveBeenCalledWith({
-      iceServers: [{ urls: ['stun:stun.example.test:3478'] }],
-      iceTransportPolicy: 'all',
+    await client.toggle('screen');
+    expect(mocks.localParticipant.setScreenShareEnabled).toHaveBeenLastCalledWith(true);
+
+    await client.toggle('audio');
+    expect(mocks.localParticipant.setMicrophoneEnabled).toHaveBeenLastCalledWith(false);
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ mic: false }));
+
+    client.stop();
+  });
+
+  it('can leave and rejoin the lounge with a fresh token', async () => {
+    const tokenResponse = (token: string) =>
+      new Response(
+        JSON.stringify({
+          provider: 'livekit',
+          url: 'ws://localhost:7880',
+          token,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    const fetch = vi.fn(async () => tokenResponse('x'.repeat(48)));
+    fetch
+      .mockImplementationOnce(async () => tokenResponse('x'.repeat(48)))
+      .mockImplementationOnce(async () => tokenResponse('y'.repeat(48)));
+    vi.stubGlobal('fetch', fetch);
+    const client = new CallClient('/api/party/rooms/room-id', vi.fn());
+
+    await client.start();
+    client.stop();
+    await client.start();
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.Room).toHaveBeenCalledTimes(2);
+    expect(mocks.room.connect).toHaveBeenNthCalledWith(1, 'ws://localhost:7880', 'x'.repeat(48), {
+      autoSubscribe: true,
+    });
+    expect(mocks.room.connect).toHaveBeenNthCalledWith(2, 'ws://localhost:7880', 'y'.repeat(48), {
+      autoSubscribe: true,
     });
     client.stop();
+  });
+
+  it('surfaces an unavailable media service without retaining a connection', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ message: 'The group media service is unavailable.' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    );
+    const changed = vi.fn();
+    const client = new CallClient('/api/party/rooms/room-id', changed);
+
+    await client.start();
+
+    expect(changed).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        status: 'error',
+        error: 'The group media service is unavailable.',
+      }),
+    );
+    expect(mocks.room.connect).not.toHaveBeenCalled();
+    client.stop();
+  });
+
+  it('keeps the empty view shape stable after leaving', () => {
+    const changed = vi.fn();
+    const client = new CallClient('/api/party/rooms/room-id', changed);
+    client.stop();
+    expect(changed).toHaveBeenLastCalledWith(emptyCall);
   });
 });

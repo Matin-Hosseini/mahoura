@@ -54,7 +54,6 @@ export type Snapshot = {
   chat: PartyEvent[];
   reactions: PartyEvent[];
   typing: { host: boolean; guest: boolean; participants: string[] };
-  call?: { host: boolean; guest: boolean };
 };
 export const emojis = ['❤️', '😂', '😍', '😮', '👏', '🥺'];
 export function videoType(name: string) {

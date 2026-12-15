@@ -72,6 +72,8 @@ jobs:
           docker compose --env-file .env.prod -f compose.prod.yaml config --quiet
       - name: Start development stack
         run: docker compose --env-file .env.dev -f compose.dev.yaml up --build -d --wait --wait-timeout 300
+      - name: Verify development containers and LiveKit startup
+        run: node scripts/docker-smoke.mjs dev
       - name: Verify private watch party on development
         run: node scripts/party-smoke.mjs dev
       - name: Start production stack alongside development

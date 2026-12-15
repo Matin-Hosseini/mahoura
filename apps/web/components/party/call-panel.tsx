@@ -5,147 +5,186 @@ import {
   LuMic,
   LuMicOff,
   LuMonitorUp,
+  LuPhoneOff,
   LuVideo,
   LuVideoOff,
-  LuVolume2,
-  LuVolumeX,
   LuUsers,
+  LuVolume2,
 } from 'react-icons/lu';
+import { Track, type Participant, type TrackPublication } from 'livekit-client';
 import { RippleButton } from '../ui/ripple-button';
-import { CallClient, emptyCall, type CallView } from './call-client';
+import { CallClient, emptyCall, type CallKind, type CallView } from './call-client';
 import styles from './call-panel.module.css';
 
 type Props = {
   path: string;
-  host: boolean;
   name: string;
-  partner: string;
-  partnerJoined: boolean;
   connected: boolean;
+  maxParticipants: number;
 };
 
-function MediaTile({
-  stream,
-  name,
-  camera,
-  mic,
-  local,
+function publication(
+  participant: Participant,
+  source: Track.Source,
+  kind: Track.Kind,
+): TrackPublication | undefined {
+  return [...participant.trackPublications.values()].find(
+    (item) => item.source === source && item.kind === kind,
+  );
+}
+
+function VideoSurface({
+  track,
   muted,
-  status,
+  mirror = false,
+  label,
 }: {
-  stream: MediaStream | null;
-  name: string;
-  camera: boolean;
-  mic: boolean;
-  local?: boolean;
-  muted?: boolean;
-  status: string;
+  track: TrackPublication['track'];
+  muted: boolean;
+  mirror?: boolean;
+  label: string;
 }) {
   const video = useRef<HTMLVideoElement>(null);
-  const [blocked, setBlocked] = useState(false);
   useEffect(() => {
     const element = video.current;
-    if (!element) return;
-    element.srcObject = stream;
-    let active = true;
-    if (stream)
-      void element
-        .play()
-        .then(() => {
-          if (active) setBlocked(false);
-        })
-        .catch(() => {
-          if (active) setBlocked(true);
-        });
+    if (!track || !element) return;
+    track.attach(element);
     return () => {
-      active = false;
-      element.srcObject = null;
+      track.detach(element);
     };
-  }, [stream]);
-  const initial = name.trim().slice(0, 1).toUpperCase() || '♡';
+  }, [track]);
+
   return (
-    <article className={styles.tile} aria-label={`${name} media state`}>
-      <video
-        ref={video}
-        autoPlay
-        playsInline
-        muted={!!local || !!muted}
-        aria-label={`${name} video`}
-        className={`${styles.video} ${camera ? '' : styles.hiddenVideo} ${local ? styles.mirror : ''}`}
-        onPlaying={() => setBlocked(false)}
-      />
-      {!camera && (
+    <video
+      ref={video}
+      autoPlay
+      playsInline
+      muted={muted}
+      aria-label={label}
+      className={`${styles.video} ${mirror ? styles.mirror : ''}`}
+    />
+  );
+}
+
+function AudioSurface({ track }: { track: TrackPublication['track'] }) {
+  const audio = useRef<HTMLAudioElement>(null);
+  useEffect(() => {
+    const element = audio.current;
+    if (!track || !element) return;
+    track.attach(element);
+    return () => {
+      track.detach(element);
+    };
+  }, [track]);
+  return <audio ref={audio} autoPlay />;
+}
+
+function ParticipantTile({
+  participant,
+  fallbackName,
+}: {
+  participant: Participant;
+  fallbackName: string;
+}) {
+  const camera = publication(participant, Track.Source.Camera, Track.Kind.Video);
+  const audio = publication(participant, Track.Source.Microphone, Track.Kind.Audio);
+  const cameraOn = participant.isCameraEnabled && !!camera?.track;
+  const micOn = participant.isMicrophoneEnabled;
+  const displayName =
+    participant.name || (participant.isLocal ? fallbackName : participant.identity);
+  const initial = displayName.trim().slice(0, 1).toUpperCase() || 'M';
+
+  return (
+    <article
+      className={`${styles.tile} ${participant.isSpeaking ? styles.speaking : ''}`}
+      aria-label={`${displayName} media state`}
+    >
+      {cameraOn && camera?.track ? (
+        <VideoSurface
+          track={camera.track}
+          muted={participant.isLocal}
+          mirror={participant.isLocal}
+          label={`${displayName} camera`}
+        />
+      ) : (
         <span className={styles.avatar} aria-hidden="true">
           {initial}
         </span>
       )}
-      <div className={styles.tileGlow} aria-hidden="true" />
+      {!participant.isLocal && audio?.track && <AudioSurface track={audio.track} />}
       <div className={styles.tileLabel}>
         <div>
-          <strong>{local ? `${name} (You)` : name}</strong>
-          <small>{status}</small>
+          <strong>{participant.isLocal ? `${displayName} (You)` : displayName}</strong>
+          <small>
+            {participant.isSpeaking
+              ? 'Speaking'
+              : participant.isLocal
+                ? 'You are here'
+                : 'In lounge'}
+          </small>
         </div>
         <span className={styles.indicators}>
-          {mic ? <LuMic aria-label="Microphone on" /> : <LuMicOff aria-label="Microphone off" />}
-          {camera ? <LuVideo aria-label="Camera on" /> : <LuVideoOff aria-label="Camera off" />}
+          {micOn ? <LuMic aria-label="Microphone on" /> : <LuMicOff aria-label="Microphone off" />}
+          {cameraOn ? <LuVideo aria-label="Camera on" /> : <LuVideoOff aria-label="Camera off" />}
         </span>
       </div>
-      {blocked && !local && (
-        <button
-          type="button"
-          className={styles.audioHint}
-          onClick={() => {
-            const element = video.current;
-            if (!element) return;
-            void element
-              .play()
-              .then(() => setBlocked(false))
-              .catch(() => setBlocked(true));
-          }}
-        >
-          Enable partner audio
-        </button>
-      )}
     </article>
   );
 }
 
-export function CallPanel({ path, host, name, partner, partnerJoined, connected }: Props) {
+function ScreenShareTile({ participant }: { participant: Participant }) {
+  const screen = publication(participant, Track.Source.ScreenShare, Track.Kind.Video);
+  if (!screen?.track) return null;
+  const displayName = participant.name || participant.identity;
+  return (
+    <article className={`${styles.tile} ${styles.screenTile}`}>
+      <VideoSurface track={screen.track} muted label={`${displayName} screen share`} />
+      <div className={styles.tileLabel}>
+        <div>
+          <strong>{displayName}</strong>
+          <small>Screen sharing</small>
+        </div>
+        <LuMonitorUp aria-label="Screen sharing" />
+      </div>
+    </article>
+  );
+}
+
+export function CallPanel({ path, name, connected, maxParticipants }: Props) {
   const client = useRef<CallClient | null>(null);
-  const started = useRef(false);
   const [view, setView] = useState<CallView>(emptyCall);
-  const [muted, setMuted] = useState(false);
 
   useEffect(() => {
-    if (started.current) return;
-    const call = new CallClient(`${path}/call`, host, setView);
+    const call = new CallClient(path, setView);
     client.current = call;
-    started.current = true;
-    call.start();
+    void call.start();
     return () => {
-      call.stop('', false);
+      call.stop();
       if (client.current === call) client.current = null;
-      started.current = false;
     };
-  }, [host, path]);
+  }, [path]);
 
-  // The call has its own signaling transport and lease. A transient SSE room
-  // reconnect must never tear down a healthy peer connection or local devices.
-  const activeView = view;
-  const participantCount = 1 + Number(partnerJoined);
-  const partnerStatus = !partnerJoined
-    ? 'Not in the room yet'
-    : activeView.status === 'connected'
-      ? 'Ready to talk'
-      : activeView.status === 'connecting' || activeView.status === 'reconnecting'
-        ? 'Joining voice & video'
-        : 'In the room';
+  const canControl = view.status === 'connected' && !view.pending;
+  const remoteParticipants = view.participants.filter((participant) => !participant.isLocal);
+  const hasRemoteAudio = remoteParticipants.some(
+    (participant) => !!publication(participant, Track.Source.Microphone, Track.Kind.Audio)?.track,
+  );
   const roomStatus =
-    !connected || activeView.error
-      ? 'Reconnecting to your private lounge…'
-      : partnerJoined
-        ? 'You are both here. Say hello whenever you are ready.'
-        : 'Your partner will appear here when they join.';
+    view.status === 'connecting'
+      ? 'Connecting securely to the media server…'
+      : view.status === 'reconnecting'
+        ? 'Restoring your media connection…'
+        : view.status === 'error'
+          ? 'The media connection needs attention.'
+          : view.status === 'connected'
+            ? connected
+              ? 'Your audio and video are relayed through the room media server.'
+              : 'Your Watch Party connection is reconnecting; media remains independent.'
+            : 'You are not connected to the media lounge.';
+
+  const toggle = (kind: CallKind) => {
+    void client.current?.toggle(kind);
+  };
 
   return (
     <section className={styles.panel} aria-label="Live lounge">
@@ -155,84 +194,119 @@ export function CallPanel({ path, host, name, partner, partnerJoined, connected 
             <LuMonitorUp />
           </span>
           <div>
-            <span className={styles.kicker}>LIVE LOUNGE</span>
+            <span className={styles.kicker}>LIVE LOUNGE · SFU</span>
             <h2>Talk while the movie plays</h2>
             <p>{roomStatus}</p>
           </div>
         </div>
         <div className={styles.presence} role="status" aria-live="polite">
           <LuUsers aria-hidden="true" />
-          {participantCount}/2 here
+          {view.participants.length}/{maxParticipants} live
         </div>
       </header>
 
-      <div className={styles.tiles}>
-        <MediaTile
-          stream={activeView.local}
-          name={name}
-          camera={activeView.camera}
-          mic={activeView.mic}
-          local
-          status={activeView.camera || activeView.mic ? 'On air' : 'Quiet mode'}
-        />
-        <MediaTile
-          stream={activeView.remote}
-          name={partner}
-          camera={activeView.peerCamera && activeView.status === 'connected'}
-          mic={activeView.peerMic}
-          muted={muted}
-          status={partnerStatus}
-        />
-      </div>
+      {view.participants.length > 0 ? (
+        <div className={styles.tiles}>
+          {view.participants.map((participant) => (
+            <ParticipantTile
+              key={participant.identity}
+              participant={participant}
+              fallbackName={name}
+            />
+          ))}
+          {view.participants.map((participant) => (
+            <ScreenShareTile key={`${participant.identity}:screen`} participant={participant} />
+          ))}
+        </div>
+      ) : (
+        <div className={styles.empty}>
+          <LuUsers aria-hidden="true" />
+          <span>
+            {view.status === 'connected'
+              ? 'You are connected. Turn on your microphone or camera when you are ready.'
+              : 'Joining the shared media room…'}
+          </span>
+        </div>
+      )}
 
       <div className={styles.toolbar} role="group" aria-label="Voice and video controls">
         <RippleButton
           type="button"
-          className={`${styles.controlButton} ${activeView.mic ? styles.active : ''}`}
+          className={`${styles.controlButton} ${view.mic ? styles.active : ''}`}
           rippleColor="rgba(255,255,255,0.45)"
-          aria-label={activeView.mic ? 'Turn microphone off' : 'Turn microphone on'}
-          aria-pressed={activeView.mic}
-          title={activeView.mic ? 'Turn microphone off' : 'Turn microphone on'}
-          disabled={!!activeView.pending}
-          onClick={() => {
-            void client.current?.toggle('audio');
-          }}
+          aria-label={view.mic ? 'Turn microphone off' : 'Turn microphone on'}
+          aria-pressed={view.mic}
+          disabled={!canControl}
+          onClick={() => toggle('audio')}
         >
-          {activeView.mic ? <LuMic /> : <LuMicOff />}
-          <span>{activeView.mic ? 'Mic' : 'Unmute'}</span>
+          {view.mic ? <LuMic /> : <LuMicOff />}
+          <span>{view.mic ? 'Mic on' : 'Unmute'}</span>
         </RippleButton>
         <RippleButton
           type="button"
-          className={`${styles.controlButton} ${activeView.camera ? styles.active : ''}`}
+          className={`${styles.controlButton} ${view.camera ? styles.active : ''}`}
           rippleColor="rgba(255,255,255,0.45)"
-          aria-label={activeView.camera ? 'Turn camera off' : 'Turn camera on'}
-          aria-pressed={activeView.camera}
-          title={activeView.camera ? 'Turn camera off' : 'Turn camera on'}
-          disabled={!!activeView.pending}
-          onClick={() => {
-            void client.current?.toggle('video');
-          }}
+          aria-label={view.camera ? 'Turn camera off' : 'Turn camera on'}
+          aria-pressed={view.camera}
+          disabled={!canControl}
+          onClick={() => toggle('video')}
         >
-          {activeView.camera ? <LuVideo /> : <LuVideoOff />}
-          <span>{activeView.camera ? 'Camera' : 'Start cam'}</span>
+          {view.camera ? <LuVideo /> : <LuVideoOff />}
+          <span>{view.camera ? 'Camera on' : 'Start cam'}</span>
         </RippleButton>
         <RippleButton
           type="button"
-          className={`${styles.controlButton} ${muted ? styles.warning : ''}`}
+          className={`${styles.controlButton} ${view.screen ? styles.active : ''}`}
+          rippleColor="rgba(255,255,255,0.45)"
+          aria-label={view.screen ? 'Stop screen sharing' : 'Share screen'}
+          aria-pressed={view.screen}
+          disabled={!canControl}
+          onClick={() => toggle('screen')}
+        >
+          <LuMonitorUp />
+          <span>{view.screen ? 'Stop share' : 'Share screen'}</span>
+        </RippleButton>
+        <RippleButton
+          type="button"
+          className={`${styles.controlButton} ${styles.leaveButton}`}
           rippleColor="rgba(255,255,255,0.4)"
-          aria-label={muted ? 'Unmute partner' : 'Mute partner'}
-          aria-pressed={muted}
-          title={muted ? 'Unmute partner' : 'Mute partner'}
-          onClick={() => setMuted((value) => !value)}
+          aria-label="Leave voice and video"
+          disabled={view.status === 'idle'}
+          onClick={() => {
+            client.current?.stop();
+            setView(emptyCall);
+          }}
         >
-          {muted ? <LuVolumeX /> : <LuVolume2 />}
-          <span>{muted ? 'Partner muted' : 'Partner audio'}</span>
+          <LuPhoneOff />
+          <span>Leave call</span>
         </RippleButton>
       </div>
 
-      {activeView.error && (
+      {view.audioPlaybackBlocked && hasRemoteAudio && (
+        <button
+          type="button"
+          className={styles.audioHint}
+          onClick={() => void client.current?.enableAudio()}
+        >
+          <LuVolume2 aria-hidden="true" /> Enable participant audio
+        </button>
+      )}
+
+      {(view.status === 'error' || view.status === 'idle') && (
+        <button
+          type="button"
+          className={styles.retry}
+          onClick={() => {
+            void client.current?.start();
+          }}
+        >
+          {view.status === 'error' ? 'Reconnect to the lounge' : 'Join voice and video'}
+        </button>
+      )}
+
+      {view.error && (
         <p role="alert" className={styles.error}>
-          {activeView.error}
+          {view.error}
         </p>
       )}
     </section>
