@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS party_rooms (
   CHECK (max_participants BETWEEN 2 AND 8)
 );
 -- Idempotent migrations for existing development and production databases.
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS buffering_ids uuid[] NOT NULL DEFAULT '{}';
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS buffer_again_at timestamptz;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_conversion text;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_version integer NOT NULL DEFAULT 0;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_completed boolean NOT NULL DEFAULT false;

@@ -31,6 +31,15 @@ async function call(
   });
   if (response.status !== status) {
     const error = await response.text();
+    if (response.status === 404 && path.endsWith('/playback/buffering')) {
+      const source = error.trim() === 'Not found' ? 'Next.js proxy' : 'API or proxy';
+      throw new Error(
+        `${source} returned 404 for the Phase 4 buffering route. ` +
+          (mode === 'dev'
+            ? 'Run pnpm docker:dev:refresh to rebuild and recreate web and API, then retry.'
+            : 'Rebuild and recreate the production web and API services, then retry.'),
+      );
+    }
     throw new Error(
       `${method} ${path}: expected ${status}, received ${response.status}: ${error.slice(0, 300)}`,
     );
@@ -116,6 +125,19 @@ try {
   smallRoom = `/${smallId}`;
   smallHost = cookie(smallCreated);
   const smallInitial = await json(smallRoom, { cookie: smallHost });
+  // Fail early if either running service is missing the Phase 4 route.
+  const bufferingProbe = { waiting: true, version: 0, expectedPlaybackRevision: 0 };
+  await call(`${smallRoom}/playback/buffering`, {
+    method: 'POST',
+    json: bufferingProbe,
+    status: 401,
+  });
+  await call(`${smallRoom}/playback/buffering`, {
+    method: 'POST',
+    cookie: smallHost,
+    json: bufferingProbe,
+    status: 409,
+  });
   const mediaEnabled = smallInitial.permissions.groupCall === true;
   if (mediaEnabled) {
     const smallHostMedia = await json(`${smallRoom}/call/token`, {
@@ -489,7 +511,7 @@ try {
 
   const stream = await call(`${room}/events`, {
     cookie: guest,
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(process.argv.includes('--sync-timeout') ? 45000 : 30000),
   });
   assert.match(stream.headers.get('content-type'), /text\/event-stream/);
   reader = stream.body.getReader();
@@ -541,6 +563,44 @@ try {
     { status: 409, expectedRevision: firstPlaybackRevision },
   );
   assert.equal((await json(room, { cookie: guest })).playback.position, 2);
+  const buffering = (session, waiting, revision, status = 200, version = firstVideoVersion) =>
+    call(`${room}/playback/buffering`, {
+      method: 'POST',
+      cookie: session,
+      status,
+      json: { waiting, version, expectedPlaybackRevision: revision },
+    });
+  const activeRevision = firstPlaybackRevision + 1;
+  await buffering(undefined, true, activeRevision, 401);
+  await buffering(thirdMember, true, activeRevision, 401);
+  await buffering(guest, 'true', activeRevision, 400);
+  await buffering(guest, true, firstPlaybackRevision, 409);
+  await buffering(guest, true, activeRevision, 409, firstVideoVersion + 1);
+  await buffering(guest, true, activeRevision);
+  const held = await waitFor(reader, (state) => state.playback.buffering.length === 1);
+  const guestId = (await json(room, { cookie: guest })).participantId;
+  assert.deepEqual(held.playback.buffering, [guestId]);
+  assert(held.playback.changedAt > held.serverNow);
+  assert(held.playback.position >= 2);
+  assert.equal(held.playback.revision, activeRevision);
+  await buffering(guest, true, activeRevision);
+  assert.equal((await json(room, { cookie: host })).revision, held.revision);
+  await buffering(moderator, true, activeRevision);
+  const both = await waitFor(reader, (state) => state.playback.buffering.length === 2);
+  assert.equal(both.playback.changedAt, held.playback.changedAt);
+  await buffering(guest, false, activeRevision);
+  const remaining = await json(room, { cookie: host });
+  assert.deepEqual(remaining.playback.buffering, [moderatorState.participantId]);
+  assert.equal(remaining.playback.position, held.playback.position);
+  await call(`${room}/leave`, { method: 'POST', cookie: moderator, json: {} });
+  const released = await waitFor(
+    reader,
+    (state) => !state.playback.buffering.length && state.revision > remaining.revision,
+  );
+  assert(released.playback.changedAt <= released.serverNow && released.playback.playing);
+  assert.equal(released.playback.position, held.playback.position);
+  await buffering(guest, true, activeRevision);
+  assert.deepEqual((await json(room, { cookie: host })).playback.buffering, []);
   await playbackCommand(guest, {
     playing: false,
     position: 3,
@@ -554,13 +614,45 @@ try {
     version: firstVideoVersion,
   });
   await waitFor(reader, (state) => state.playback.playing && state.playback.position === 8);
+  if (process.argv.includes('--sync-timeout')) {
+    const currentRevision = (await json(room, { cookie: host })).playback.revision;
+    await buffering(guest, true, currentRevision);
+    const stalled = await waitFor(
+      reader,
+      (state) =>
+        state.playback.revision === currentRevision && state.playback.buffering.includes(guestId),
+    );
+    const deadline = stalled.playback.changedAt;
+    assert(deadline > stalled.serverNow && deadline - stalled.serverNow <= 10_000);
+    const recovered = await waitFor(
+      reader,
+      (state) => state.serverNow >= deadline && !state.playback.buffering.length,
+    );
+    assert.equal(recovered.playback.changedAt, deadline);
+    assert.equal(recovered.playback.playing, true);
+    assert.equal(recovered.playback.revision, currentRevision);
+    assert.equal(recovered.playback.position, stalled.playback.position);
+    await buffering(guest, false, currentRevision);
+    assert.equal((await json(room, { cookie: host })).playback.changedAt, deadline);
+    console.log(`${mode}: group playback recovered after a missing ready report.`);
+    await playbackCommand(host, { playing: true, position: 11, version: firstVideoVersion });
+  }
+  // A manual command wins over the hold. A delayed ready report cannot undo it.
+  const secondRevision = (await json(room, { cookie: host })).playback.revision;
+  await buffering(guest, true, secondRevision);
+  assert.deepEqual((await json(room, { cookie: host })).playback.buffering, [guestId]);
   await playbackCommand(guest, {
     playing: false,
     position: 12,
     version: firstVideoVersion,
   });
   await waitFor(reader, (state) => !state.playback.playing && state.playback.position === 12);
-  assert.equal((await json(room, { cookie: host })).playback.position, 12);
+  await buffering(guest, false, secondRevision, 409);
+  const paused = (await json(room, { cookie: host })).playback;
+  assert.equal(paused.position, 12);
+  assert.deepEqual(paused.buffering, []);
+  assert.equal(paused.playing, false);
+  console.log(`${mode}: group buffering, member departure, cooldown and manual override OK.`);
   await call(`${room}/playback`, {
     method: 'POST',
     cookie: guest,

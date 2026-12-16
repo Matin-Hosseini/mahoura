@@ -89,6 +89,18 @@ describe('CinemaPlayer', () => {
     expect(onUnlock).toHaveBeenCalledOnce();
   });
 
+  it('retries a failed media request locally without changing room playback', () => {
+    const { element, onControl } = setup(false, true);
+    const load = vi.spyOn(element, 'load').mockImplementation(() => undefined);
+    Object.defineProperty(element, 'error', { value: { MEDIA_ERR_NETWORK: 2, code: 2 } });
+    fireEvent.error(element);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry video' }));
+    expect(load).toHaveBeenCalledOnce();
+    fireEvent.loadedMetadata(element);
+    expect(screen.queryByRole('button', { name: 'Retry video' })).not.toBeInTheDocument();
+    expect(onControl).not.toHaveBeenCalled();
+  });
+
   it('toggles ambient lighting locally and saves the preference', () => {
     const { onControl } = setup(false);
     const button = screen.getByRole('button', { name: 'Ambient lighting' });

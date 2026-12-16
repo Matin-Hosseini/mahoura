@@ -198,6 +198,13 @@
   font-size: 13px;
   white-space: nowrap;
 }
+.waiting {
+  max-width: 85%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  pointer-events: none;
+}
 .unlock {
   background: var(--brand-accent-strong);
   color: var(--brand-on-accent-strong);

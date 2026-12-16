@@ -19,6 +19,7 @@
     "party:smoke": "node scripts/party-smoke.mjs",
     "docker:dev:build": "docker compose --env-file .env.dev -f compose.dev.yaml build",
     "docker:dev:up": "docker compose --env-file .env.dev -f compose.dev.yaml up -d --build --wait --wait-timeout 300",
+    "docker:dev:refresh": "docker compose --env-file .env.dev -f compose.dev.yaml build --no-cache web api && docker compose --env-file .env.dev -f compose.dev.yaml up -d --no-build --force-recreate --wait --wait-timeout 300 web api",
     "docker:dev:watch": "docker compose --env-file .env.dev -f compose.dev.yaml watch --no-up",
     "docker:dev:logs": "docker compose --env-file .env.dev -f compose.dev.yaml logs -f --tail=100 web api livekit",
     "docker:dev:down": "docker compose --env-file .env.dev -f compose.dev.yaml down",

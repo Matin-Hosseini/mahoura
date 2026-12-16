@@ -236,6 +236,17 @@ export class PartyController {
     );
   }
 
+  @Post(':id/playback/buffering')
+  @Header('Cache-Control', 'no-store')
+  @HttpCode(200)
+  reportBuffering(
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.party.reportBuffering(id, credential(req, id), body ?? {});
+  }
+
   @Post(':id/playback')
   @Header('Cache-Control', 'no-store')
   @HttpCode(200)
