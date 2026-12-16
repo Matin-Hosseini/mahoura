@@ -31,6 +31,15 @@ async function call(
   });
   if (response.status !== status) {
     const error = await response.text();
+    if (response.status === 404 && path.endsWith('/playback/buffering')) {
+      const source = error.trim() === 'Not found' ? 'Next.js proxy' : 'API or proxy';
+      throw new Error(
+        `${source} returned 404 for the Phase 4 buffering route. ` +
+          (mode === 'dev'
+            ? 'Run pnpm docker:dev:refresh to rebuild and recreate web and API, then retry.'
+            : 'Rebuild and recreate the production web and API services, then retry.'),
+      );
+    }
     throw new Error(
       `${method} ${path}: expected ${status}, received ${response.status}: ${error.slice(0, 300)}`,
     );
@@ -116,6 +125,19 @@ try {
   smallRoom = `/${smallId}`;
   smallHost = cookie(smallCreated);
   const smallInitial = await json(smallRoom, { cookie: smallHost });
+  // Fail early if either running service is missing the Phase 4 route.
+  const bufferingProbe = { waiting: true, version: 0, expectedPlaybackRevision: 0 };
+  await call(`${smallRoom}/playback/buffering`, {
+    method: 'POST',
+    json: bufferingProbe,
+    status: 401,
+  });
+  await call(`${smallRoom}/playback/buffering`, {
+    method: 'POST',
+    cookie: smallHost,
+    json: bufferingProbe,
+    status: 409,
+  });
   const mediaEnabled = smallInitial.permissions.groupCall === true;
   if (mediaEnabled) {
     const smallHostMedia = await json(`${smallRoom}/call/token`, {

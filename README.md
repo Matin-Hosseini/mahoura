@@ -56,6 +56,7 @@ Useful development operations:
 ```powershell
 pnpm docker:dev:build   # rebuild images after dependency / Dockerfile changes
 pnpm docker:dev:up      # apply rebuilt images and start the stack
+pnpm docker:dev:refresh # rebuild web/API without cache and recreate their containers
 pnpm docker:dev:logs    # follow web, API and LiveKit logs
 pnpm docker:dev:smoke   # container health / runtime smoke checks
 pnpm party:smoke dev    # authenticated rooms, invitations, RBAC, SFU tokens and playback
