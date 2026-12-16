@@ -117,3 +117,7 @@ MaHoura supports private watch rooms with up to 8 participants, owner/moderator/
 ## Playback recovery
 
 Viewers can wait together for up to ten seconds during buffering. After a network interruption, the affected player follows the latest room state automatically. See [Phase 4 — Group playback](docs/phase-4-playback-sync.md) for the protocol, limits and verification steps.
+
+## Lounge device settings
+
+Participants can choose a microphone, camera and supported lounge audio output, refresh device lists, and recover from device changes without affecting the movie. See [Phase 5 — Lounge device settings](docs/phase-5-call-devices.md) for browser support and verification.
