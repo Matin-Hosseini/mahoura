@@ -50,7 +50,13 @@ export type Snapshot = {
     failed: boolean;
   } | null;
   queue: { id: string; name: string; type: string; size: number; uploaded: number }[];
-  playback: { playing: boolean; position: number; changedAt: number; revision: number };
+  playback: {
+    buffering?: string[];
+    playing: boolean;
+    position: number;
+    changedAt: number;
+    revision: number;
+  };
   chat: PartyEvent[];
   reactions: PartyEvent[];
   typing: { host: boolean; guest: boolean; participants: string[] };

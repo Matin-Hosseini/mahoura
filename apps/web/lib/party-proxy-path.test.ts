@@ -17,6 +17,7 @@ describe('party API proxy allowlist', () => {
       'events',
       'video',
       'playback',
+      'playback/buffering',
       'chat',
       'reaction',
       'typing',
@@ -54,6 +55,7 @@ describe('party API proxy allowlist', () => {
       `rooms/${roomId}/participants/${participantId}/role/extra`,
       `rooms/${roomId}/queue/${inviteId}/extra`,
       `rooms/${roomId}/presence/extra`,
+      `rooms/${roomId}/playback/buffering/extra`,
     ]) {
       expect(isAllowedPartyProxyPath(path)).toBe(false);
     }

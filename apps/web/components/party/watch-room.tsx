@@ -19,12 +19,13 @@ import {
   chunkSize,
   emojis,
   roomPath,
-  targetPosition,
   videoFingerprint,
   videoType,
   type Snapshot,
 } from './protocol';
 import styles from './party.module.css';
+import { followRoom } from './room-stream';
+import { observeBuffering, playbackPlan } from './playback-sync';
 import { CinemaPlayer } from './cinema-player';
 import { Playlist } from './playlist';
 import { CallPanel } from './call-panel';
@@ -49,6 +50,7 @@ export function WatchRoom({ id }: { id: string }) {
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState('');
   const [blocked, setBlocked] = useState(false);
+  const [expiredHold, setExpiredHold] = useState<number>();
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const playerSection = useRef<HTMLElement>(null);
@@ -64,6 +66,9 @@ export function WatchRoom({ id }: { id: string }) {
   const video = useRef<HTMLVideoElement>(null);
   const current = useRef<Snapshot | null>(null);
   const received = useRef(0);
+  const live = useRef(false);
+  const realign = useRef(true);
+  const bufferQueue = useRef(Promise.resolve());
   const command = useRef(false);
   const completionPending = useRef(false);
   const uploadLock = useRef(false);
@@ -78,10 +83,17 @@ export function WatchRoom({ id }: { id: string }) {
       current.current &&
       (value.revision < current.current.revision || value.serverNow < current.current.serverNow)
     )
-      return;
+      return false;
+    const previous = current.current?.playback;
+    if (
+      previous?.revision !== value.playback.revision ||
+      previous.changedAt !== value.playback.changedAt
+    )
+      realign.current = true;
     current.current = value;
     received.current = performance.now();
     setSnapshot(value);
+    return true;
   }, []);
   const report = (error: unknown) =>
     setError(error instanceof Error ? error.message : 'Something went wrong.');
@@ -165,48 +177,95 @@ export function WatchRoom({ id }: { id: string }) {
 
   useEffect(() => {
     if (!joined) return;
-    const events = new EventSource(`${path}/events`);
-    let active = true;
-    events.onopen = () => {
-      if (active) setConnected(true);
-    };
-    events.onmessage = (event: MessageEvent<string>) => {
-      if (!active) return;
-      try {
-        accept(JSON.parse(event.data) as Snapshot);
-      } catch {
-        setError('Invalid room update.');
-      }
-    };
-    events.onerror = () => {
-      if (!active) return;
-      setConnected(false);
-      void api<Snapshot>(path)
-        .then((value) => {
-          if (active) accept(value);
-        })
-        .catch((failure: unknown) => {
-          if (
-            active &&
-            failure instanceof Error &&
-            /not found|expired|invitation/i.test(failure.message)
-          ) {
-            events.close();
-            setError('This room has ended or expired.');
-            setSnapshot(null);
+    return followRoom(path, {
+      accept,
+      connection(online) {
+        live.current = online;
+        if (!online) {
+          realign.current = true;
+          const element = video.current;
+          if (element) {
+            element.playbackRate = 1;
+            element.pause();
           }
-        });
-    };
-    return () => {
-      active = false;
-      events.close();
-    };
+        }
+        setConnected(online);
+      },
+      ended(message) {
+        current.current = null;
+        setError(message);
+        setSnapshot(null);
+      },
+    });
   }, [joined, path, accept]);
+
+  const version = snapshot?.video?.version;
+  const revision = snapshot?.playback.revision;
+  const playing = snapshot?.playback.playing;
+  const holdUntil = snapshot?.playback.buffering?.length ? snapshot.playback.changedAt : undefined;
+  const waitingForMe = !!snapshot?.playback.buffering?.includes(snapshot.participantId);
+  const groupPlayback = (snapshot?.participants.length ?? 0) > 1;
+  useEffect(() => {
+    const element = video.current;
+    if (
+      !element ||
+      !connected ||
+      !playing ||
+      (!groupPlayback && !waitingForMe) ||
+      blocked ||
+      version === undefined ||
+      revision === undefined
+    )
+      return;
+    return observeBuffering(
+      element,
+      (waiting) => {
+        // Preserve waiting -> ready order even when the first POST is slow.
+        bufferQueue.current = bufferQueue.current.then(async () => {
+          if (
+            !live.current ||
+            current.current?.playback.revision !== revision ||
+            current.current.video?.version !== version
+          )
+            return;
+          await api(
+            `${path}/playback/buffering`,
+            'POST',
+            {
+              waiting,
+              version,
+              expectedPlaybackRevision: revision,
+            },
+            AbortSignal.timeout(3000),
+          ).catch(() => undefined);
+        });
+      },
+      waitingForMe,
+    );
+  }, [connected, playing, blocked, path, revision, version, waitingForMe, groupPlayback]);
+
+  const startLocal = useCallback((element: HTMLVideoElement) => {
+    void element
+      .play()
+      .then(() => {
+        if (video.current === element) setBlocked(false);
+      })
+      .catch((failure: unknown) => {
+        // pause() and changing the source can interrupt a pending play().
+        if (
+          video.current === element &&
+          failure instanceof Error &&
+          failure.name === 'NotAllowedError'
+        )
+          setBlocked(true);
+      });
+  }, []);
 
   const synchronize = useCallback(() => {
     const element = video.current;
     const state = current.current;
     if (
+      !live.current ||
       !element ||
       !state?.video?.ready ||
       element.readyState < 1 ||
@@ -215,23 +274,34 @@ export function WatchRoom({ id }: { id: string }) {
     )
       return;
     const now = state.serverNow + performance.now() - received.current;
-    const target = targetPosition(state.playback, now, element.duration);
-    if (Math.abs(element.currentTime - target) > (state.playback.playing ? 0.8 : 0.15))
-      element.currentTime = target;
-    if (state.playback.playing && !element.ended && element.paused) {
-      void element
-        .play()
-        .then(() => setBlocked(false))
-        .catch(() => setBlocked(true));
-    } else if (!state.playback.playing) {
-      element.pause();
-    }
-  }, []);
+    const plan = playbackPlan(state.playback, now, element, realign.current);
+    realign.current = false;
+    if (!plan.play && !element.paused) element.pause();
+    if (plan.seek) element.currentTime = plan.target;
+    if (element.playbackRate !== plan.rate) element.playbackRate = plan.rate;
+    if (plan.play && !element.ended && element.paused && !blocked) startLocal(element);
+  }, [blocked, startLocal]);
   useEffect(() => {
     synchronize();
-    const timer = window.setInterval(synchronize, 1000);
+  }, [snapshot, connected, synchronize]);
+  useEffect(() => {
+    const state = current.current;
+    if (!connected || !holdUntil || !state) return;
+    const remaining = holdUntil - state.serverNow - (performance.now() - received.current);
+    const timeout = window.setTimeout(
+      () => {
+        setExpiredHold(holdUntil);
+        synchronize();
+      },
+      Math.max(0, remaining),
+    );
+    return () => window.clearTimeout(timeout);
+  }, [connected, holdUntil, synchronize]);
+  useEffect(() => {
+    if (!connected) return;
+    const timer = window.setInterval(synchronize, 500);
     return () => window.clearInterval(timer);
-  }, [snapshot, synchronize]);
+  }, [connected, synchronize]);
   useEffect(() => () => stopTyping(), [stopTyping]);
 
   const lastChat = snapshot?.chat.at(-1)?.id;
@@ -417,6 +487,7 @@ export function WatchRoom({ id }: { id: string }) {
       !element.getAttribute('src')?.endsWith(`?v=${state.video.version}`)
     )
       return;
+    if (!live.current) return;
     const version = state.video.version;
     if (command.current) {
       if (completed) completionPending.current = true;
@@ -428,20 +499,22 @@ export function WatchRoom({ id }: { id: string }) {
     const next = Math.max(0, Math.min(element.duration || 0, at ?? element.currentTime));
     // Start play inside the click gesture; revert to the authoritative state on failure.
     if (at !== undefined) element.currentTime = next;
-    if (playing)
-      void element
-        .play()
-        .then(() => setBlocked(false))
-        .catch(() => setBlocked(true));
+    element.playbackRate = 1;
+    if (playing) startLocal(element);
     else element.pause();
     try {
-      const updated = await api<Snapshot>(`${path}/playback`, 'POST', {
-        playing,
-        position: next,
-        completed,
-        version,
-        expectedPlaybackRevision: state.playback.revision,
-      });
+      const updated = await api<Snapshot>(
+        `${path}/playback`,
+        'POST',
+        {
+          playing,
+          position: next,
+          completed,
+          version,
+          expectedPlaybackRevision: state.playback.revision,
+        },
+        AbortSignal.timeout(8000),
+      );
       accept(updated);
       const first = updated.queue?.[0];
       if (
@@ -488,12 +561,12 @@ export function WatchRoom({ id }: { id: string }) {
 
   function unlock() {
     const element = video.current;
-    if (!element) return;
+    if (!element || !live.current) return;
     void element
       .play()
       .then(() => {
         setBlocked(false);
-        if (!current.current?.playback.playing) element.pause();
+        if (!live.current || !current.current?.playback.playing) element.pause();
         synchronize();
       })
       .catch(() => setBlocked(true));
@@ -645,6 +718,18 @@ export function WatchRoom({ id }: { id: string }) {
     );
   const host = snapshot.permissions.manageMedia;
   const owner = snapshot.participantRole === 'owner';
+  const waitingNames = snapshot.participants
+    .filter((member) => snapshot.playback.buffering?.includes(member.id))
+    .map((member) => member.name);
+  const syncStatus = !connected
+    ? 'Reconnecting to the room…'
+    : !waitingNames.length || expiredHold === holdUntil
+      ? ''
+      : waitingForMe
+        ? 'Your video is buffering. The room is waiting…'
+        : waitingNames.length > 2
+          ? `Waiting for ${waitingNames.length} viewers…`
+          : `Waiting for ${waitingNames.join(' and ')}…`;
   const ready = !!snapshot.video?.ready;
   const processing = !!snapshot.video?.processing;
   const failed = !!snapshot.video?.failed;
@@ -756,7 +841,9 @@ export function WatchRoom({ id }: { id: string }) {
               host={host}
               playing={snapshot.playback.playing}
               disabled={busy || queueBusy || !connected}
-              blocked={blocked}
+              connected={connected}
+              blocked={blocked && connected}
+              syncStatus={syncStatus}
               volume={volume}
               muted={muted}
               canNext={canNext}
@@ -896,9 +983,11 @@ export function WatchRoom({ id }: { id: string }) {
               ) : (
                 <span className={styles.filmStatus}>
                   {ready
-                    ? snapshot.playback.playing
-                      ? 'Playing'
-                      : 'Paused'
+                    ? syncStatus
+                      ? 'Syncing'
+                      : snapshot.playback.playing
+                        ? 'Playing'
+                        : 'Paused'
                     : processing
                       ? 'Preparing film'
                       : failed

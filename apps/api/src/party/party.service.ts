@@ -16,6 +16,7 @@ import { resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { Pool, type PoolClient } from 'pg';
 import Redis from 'ioredis';
+import { bufferTransition, waitingParticipants } from './party.buffering';
 import { PARTY_SCHEMA } from './party.schema';
 import { startMkvConversion } from './party.media';
 import { PartyTyping } from './party.typing';
@@ -61,6 +62,8 @@ type Room = {
   playing: boolean;
   position: number;
   changed_at: Date;
+  buffering_ids: string[];
+  buffer_again_at: Date | null;
   max_participants: number;
 };
 type Participant = {
@@ -278,11 +281,24 @@ export class PartyService implements OnModuleDestroy {
     if (member.role !== 'owner') throw new ForbiddenException('Only the room owner can do this.');
   }
 
-  private async syncLegacyGuest(client: PoolClient, roomId: string) {
+  private async syncMembership(client: PoolClient, roomId: string) {
     const { rows } = await client.query<{ token_hash: string; name: string }>(
       `SELECT token_hash,name FROM party_participants
        WHERE room_id=$1 AND status='active' AND role <> 'owner'
        ORDER BY joined_at,id LIMIT 1`,
+      [roomId],
+    );
+    // A departed participant must not keep the remaining viewers waiting.
+    await client.query(
+      `WITH active AS (
+         SELECT ARRAY(SELECT id FROM party_participants
+           WHERE room_id=$1 AND status='active' AND id=ANY(r.buffering_ids)) AS ids
+         FROM party_rooms r WHERE r.id=$1 AND cardinality(r.buffering_ids)>0
+       )
+       UPDATE party_rooms SET buffering_ids=active.ids,
+         changed_at=CASE WHEN cardinality(active.ids)=0 THEN LEAST(changed_at,clock_timestamp())
+                         ELSE changed_at END
+       FROM active WHERE id=$1`,
       [roomId],
     );
     await client.query('UPDATE party_rooms SET guest_session_hash=$2,guest_name=$3 WHERE id=$1', [
@@ -473,7 +489,7 @@ export class PartyService implements OnModuleDestroy {
            AND last_seen_at < clock_timestamp() - interval '5 minutes'`,
         [id],
       );
-      await this.syncLegacyGuest(client, id);
+      await this.syncMembership(client, id);
       const active = await client.query<{ total: string }>(
         `SELECT count(*) AS total FROM party_participants
          WHERE room_id=$1 AND status='active'`,
@@ -497,7 +513,7 @@ export class PartyService implements OnModuleDestroy {
       );
       await client.query('UPDATE party_invites SET uses=uses+1 WHERE id=$1', [currentInvite.id]);
       // Keep the legacy guest fields pointed at the first active non-owner member.
-      await this.syncLegacyGuest(client, id);
+      await this.syncMembership(client, id);
       await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
     });
     this.notify(id);
@@ -622,6 +638,7 @@ export class PartyService implements OnModuleDestroy {
         })),
         playback: {
           playing: room.playing,
+          buffering: waitingParticipants(room, now.rows[0].now.getTime()),
           position: room.position,
           changedAt: room.changed_at.getTime(),
           revision: room.playback_revision,
@@ -818,7 +835,7 @@ export class PartyService implements OnModuleDestroy {
         `UPDATE party_rooms SET active_media_id=$2, video_name=$3, video_type=$4,
           video_fingerprint=$5, video_size=$6, uploaded=$6, video_conversion=NULL,
           video_completed=false, video_version=video_version+1, playing=false, position=0,
-          changed_at=clock_timestamp(), revision=revision+1,
+          buffering_ids='{}', buffer_again_at=NULL, changed_at=clock_timestamp(), revision=revision+1,
           playback_revision=playback_revision+1 WHERE id=$1`,
         [id, film.id, film.name, film.type, film.fingerprint, film.size],
       );
@@ -863,7 +880,7 @@ export class PartyService implements OnModuleDestroy {
          SET video_name=$2, video_size=$3, video_type=$4, video_fingerprint=$5,
              uploaded=0, video_conversion=NULL, video_completed=false, active_media_id=NULL,
              video_version=video_version+1, playing=false, position=0,
-             changed_at=clock_timestamp(), revision=revision+1,
+             buffering_ids='{}', buffer_again_at=NULL, changed_at=clock_timestamp(), revision=revision+1,
              playback_revision=playback_revision+1
          WHERE id=$1`,
         [id, name, size, type, fingerprint],
@@ -920,6 +937,34 @@ export class PartyService implements OnModuleDestroy {
     });
   }
 
+  async reportBuffering(id: string, secret: unknown, body: Record<string, unknown>) {
+    const version = integer(body.version, 0, 2_147_483_647);
+    const revision = integer(body.expectedPlaybackRevision, 0, 2_147_483_647);
+    const waiting = body.waiting;
+    if (typeof waiting !== 'boolean') throw new BadRequestException('Invalid buffering state.');
+    await this.ready();
+    const changed = await this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      const member = await this.member(client, room, secret, true);
+      this.checkVersion(room, version);
+      if (!videoReady(room) || revision !== room.playback_revision)
+        throw new ConflictException('Playback changed while buffering.');
+      const time = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+      const next = bufferTransition(room, time.rows[0].now.getTime(), member.id, waiting);
+      if (!next) return false;
+      // Only explicit playback commands advance playback_revision. Simultaneous
+      // stalls and user commands for the same film can therefore still arrive.
+      await client.query(
+        `UPDATE party_rooms SET buffering_ids=$2,position=$3,changed_at=$4,
+         buffer_again_at=$5,revision=revision+1 WHERE id=$1`,
+        [id, next.ids, next.position, next.anchor, next.againAt],
+      );
+      return true;
+    });
+    if (changed) this.notify(id);
+    return { ok: true };
+  }
+
   async control(id: string, secret: unknown, body: Record<string, unknown>) {
     const state = playback(body.position, body.playing);
     const expectedPlaybackRevision = integer(body.expectedPlaybackRevision, 0, 2_147_483_647);
@@ -938,7 +983,7 @@ export class PartyService implements OnModuleDestroy {
         `UPDATE party_rooms
          SET position=$2, playing=$3,
              video_completed=$4,
-             changed_at=clock_timestamp(), revision=revision+1,
+             buffering_ids='{}', buffer_again_at=NULL, changed_at=clock_timestamp(), revision=revision+1,
              playback_revision=playback_revision+1
          WHERE id=$1 AND playback_revision=$5`,
         [id, state.position, state.playing, completed, expectedPlaybackRevision],
@@ -1056,7 +1101,7 @@ export class PartyService implements OnModuleDestroy {
            AND last_seen_at < clock_timestamp() - interval '5 minutes'`,
         [id],
       );
-      await this.syncLegacyGuest(client, id);
+      await this.syncMembership(client, id);
       const active = await client.query<{ total: string }>(
         `SELECT count(*) AS total FROM party_participants
          WHERE room_id=$1 AND status='active'`,
@@ -1159,7 +1204,7 @@ export class PartyService implements OnModuleDestroy {
         'UPDATE party_invites SET revoked_at=clock_timestamp() WHERE room_id=$1 AND created_by=$2 AND revoked_at IS NULL',
         [id, participantId],
       );
-      await this.syncLegacyGuest(client, id);
+      await this.syncMembership(client, id);
       await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
     });
     this.typing.remove(id, participantId);
@@ -1217,7 +1262,7 @@ export class PartyService implements OnModuleDestroy {
           [id, participantId],
         );
       }
-      await this.syncLegacyGuest(client, id);
+      await this.syncMembership(client, id);
       await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
     });
     this.notify(id);
@@ -1243,7 +1288,7 @@ export class PartyService implements OnModuleDestroy {
         'UPDATE party_invites SET revoked_at=clock_timestamp() WHERE room_id=$1 AND created_by=$2 AND revoked_at IS NULL',
         [id, member.id],
       );
-      await this.syncLegacyGuest(client, id);
+      await this.syncMembership(client, id);
       await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
     });
     this.typing.remove(id, memberId);
@@ -1270,7 +1315,7 @@ export class PartyService implements OnModuleDestroy {
         );
       }
       for (const roomId of staleRooms) {
-        await this.syncLegacyGuest(client, roomId);
+        await this.syncMembership(client, roomId);
         await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [roomId]);
         this.notify(roomId);
       }

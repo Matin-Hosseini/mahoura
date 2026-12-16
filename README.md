@@ -59,6 +59,7 @@ pnpm docker:dev:up      # apply rebuilt images and start the stack
 pnpm docker:dev:logs    # follow web, API and LiveKit logs
 pnpm docker:dev:smoke   # container health / runtime smoke checks
 pnpm party:smoke dev    # authenticated rooms, invitations, RBAC, SFU tokens and playback
+pnpm party:smoke dev --sync-timeout  # also wait for a missing buffer report to expire
 pnpm party:smoke dev --mkv
 pnpm docker:dev:down    # stop containers; preserves database, Redis and media volumes
 ```
@@ -111,3 +112,7 @@ For Git Flow, Conventional Commits, test strategy, CI details and snapshot secur
 ## Multi-participant rooms and group media
 
 MaHoura supports private watch rooms with up to 8 participants, owner/moderator/participant roles, revocable usage-limited invitations, participant management, and Redis-backed cross-instance SSE notifications. Audio, video and screen sharing use a LiveKit SFU; the application API issues short-lived room-scoped credentials and retains authority over room membership. See [Phase 2 — Multi-participant rooms](docs/phase-2-multi-participant.md) and [Phase 3 — SFU group media](docs/phase-3-group-media.md).
+
+## Playback recovery
+
+Viewers can wait together for up to ten seconds during buffering. After a network interruption, the affected player follows the latest room state automatically. See [Phase 4 — Group playback](docs/phase-4-playback-sync.md) for the protocol, limits and verification steps.

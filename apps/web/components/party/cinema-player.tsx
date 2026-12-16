@@ -37,6 +37,8 @@ type Props = {
   playing: boolean;
   disabled: boolean;
   blocked: boolean;
+  syncStatus?: string;
+  connected?: boolean;
   volume: number;
   muted: boolean;
   canNext: boolean;
@@ -62,6 +64,8 @@ export function CinemaPlayer({
   playing,
   disabled,
   blocked,
+  syncStatus,
+  connected = true,
   volume,
   muted,
   canNext,
@@ -84,6 +88,7 @@ export function CinemaPlayer({
   const [buffered, setBuffered] = useState(0);
   const [seek, setSeek] = useState<number | null>(null);
   const [waiting, setWaiting] = useState(false);
+  const [networkError, setNetworkError] = useState(false);
   const [visible, setVisible] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const settingsId = useId();
@@ -156,6 +161,13 @@ export function CinemaPlayer({
     const canvas = ambientCanvas.current;
     if (ambient && element && canvas) return startAmbientLighting(element, canvas);
   }, [ambient, src, video]);
+
+  // The range request can fail independently of the room event stream.
+  useEffect(() => {
+    const element = video.current;
+    if (connected && element?.error && element.error.code === element.error.MEDIA_ERR_NETWORK)
+      element.load();
+  }, [connected, video]);
 
   function reveal() {
     setVisible(true);
@@ -231,7 +243,8 @@ export function CinemaPlayer({
   const shown = seek ?? position;
   const percent = (value: number) =>
     duration > 0 ? Math.min(100, Math.max(0, (value / duration) * 100)) : 0;
-  const showControls = visible || !playing || waiting || blocked || seek !== null || settingsOpen;
+  const showControls =
+    visible || !playing || waiting || !!syncStatus || blocked || seek !== null || settingsOpen;
   const caption =
     subtitlesEnabled && subtitleTrack
       ? activeSubtitles(subtitleTrack.cues, position, subtitleDelay)
@@ -253,11 +266,12 @@ export function CinemaPlayer({
           ref={video}
           src={src}
           playsInline
-          preload="metadata"
+          preload={playing ? 'auto' : 'metadata'}
           onLoadedMetadata={() => {
             const element = video.current;
             if (!element) return;
 
+            setNetworkError(false);
             applyVideoAudioSettings(element, volume, muted);
 
             updateTime();
@@ -276,7 +290,11 @@ export function CinemaPlayer({
           onEnded={() => {
             if (host) onControl(false, undefined, true);
           }}
-          onError={() => onError('Video cannot be played. Try a compatible H.264/AAC MP4 or WebM.')}
+          onError={(event) => {
+            const error = event.currentTarget.error;
+            if (error && error.code === error.MEDIA_ERR_NETWORK) setNetworkError(true);
+            else onError('Video cannot be played. Try a compatible H.264/AAC MP4 or WebM.');
+          }}
         />
         <button
           type="button"
@@ -291,17 +309,25 @@ export function CinemaPlayer({
           }}
         />
         {children}
-        {waiting && !blocked && (
-          <div className={styles.waiting} role="status">
-            Buffering…
-          </div>
+        {networkError && connected && !settingsOpen && (
+          <button type="button" className={styles.unlock} onClick={() => video.current?.load()}>
+            Retry video
+          </button>
         )}
-        {blocked && !settingsOpen && (
+        {(syncStatus || (waiting && playing)) &&
+          !blocked &&
+          !(networkError && connected) &&
+          !settingsOpen && (
+            <div className={styles.waiting} role="status">
+              {syncStatus || 'Buffering…'}
+            </div>
+          )}
+        {blocked && !networkError && !settingsOpen && (
           <button type="button" className={styles.unlock} onClick={onUnlock}>
             Enable playback / sound
           </button>
         )}
-        {!playing && !blocked && !waiting && !settingsOpen && (
+        {!playing && !blocked && !networkError && !syncStatus && !settingsOpen && (
           <button
             type="button"
             className={styles.centerPlay}

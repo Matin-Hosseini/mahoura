@@ -5,6 +5,7 @@ const roomRoutes = [
   'events',
   'video',
   'playback',
+  'playback/buffering',
   'chat',
   'reaction',
   'typing',
