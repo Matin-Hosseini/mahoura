@@ -14,6 +14,7 @@ import {
 import { Track, type Participant, type TrackPublication } from 'livekit-client';
 import { RippleButton } from '../ui/ripple-button';
 import { CallClient, emptyCall, type CallKind, type CallView } from './call-client';
+import { CallDeviceSettings } from './call-device-settings';
 import styles from './call-panel.module.css';
 
 type Props = {
@@ -164,7 +165,7 @@ export function CallPanel({ path, name, connected, maxParticipants }: Props) {
     };
   }, [path]);
 
-  const canControl = view.status === 'connected' && !view.pending;
+  const canControl = view.status === 'connected' && !view.pending && !view.devices.pending;
   const remoteParticipants = view.participants.filter((participant) => !participant.isLocal);
   const hasRemoteAudio = remoteParticipants.some(
     (participant) => !!publication(participant, Track.Source.Microphone, Track.Kind.Audio)?.track,
@@ -281,6 +282,15 @@ export function CallPanel({ path, name, connected, maxParticipants }: Props) {
           <span>Leave call</span>
         </RippleButton>
       </div>
+
+      {(view.status === 'connected' || view.status === 'reconnecting') && (
+        <CallDeviceSettings
+          devices={view.devices}
+          disabled={!canControl}
+          onSelect={(kind, id) => void client.current?.selectDevice(kind, id)}
+          onRefresh={() => void client.current?.refreshDevices()}
+        />
+      )}
 
       {view.audioPlaybackBlocked && hasRemoteAudio && (
         <button
