@@ -1,0 +1,278 @@
+/* Magic UI registry animation definitions, adapted for local variables and isolated keyframes.
+ * https://github.com/magicuidesign/magicui/blob/main/registry.json
+ */
+@theme inline {
+  --animate-gradient: magicui-gradient 8s linear infinite;
+  --animate-shiny-text: magicui-shiny-text 8s infinite;
+  --animate-aurora: magicui-aurora 8s ease-in-out infinite alternate;
+  --animate-line-shadow: magicui-line-shadow 15s linear infinite;
+  --animate-marquee: magicui-marquee var(--duration, 40s) linear infinite;
+  --animate-marquee-vertical: magicui-marquee-vertical var(--duration, 40s) linear infinite;
+  --animate-meteor: magicui-meteor 5s linear infinite;
+  --animate-background-position-spin: magicui-background-position-spin 3s infinite alternate;
+  --animate-orbit: magicui-orbit calc(var(--duration, 20) * 1s) linear infinite;
+  --animate-magicui-pulse: magicui-pulse var(--duration, 1.5s) ease-out infinite;
+  --animate-pulse-ripple: magicui-pulse-ripple var(--duration, 1.5s) cubic-bezier(0.16, 1, 0.3, 1)
+    infinite;
+  --animate-rainbow: magicui-rainbow var(--speed, 2s) linear infinite;
+  --animate-ripple: magicui-ripple var(--duration, 2s) ease calc(var(--i, 0) * 0.2s) infinite;
+  --animate-rippling: magicui-rippling var(--duration, 600ms) ease-out;
+  --animate-shimmer-slide: magicui-shimmer-slide var(--speed, 3s) ease-in-out infinite alternate;
+  --animate-spin-around: magicui-spin-around calc(var(--speed, 3s) * 2) linear infinite;
+  --animate-shine: magicui-shine var(--duration, 14s) linear infinite;
+  --animate-blink-cursor: magicui-blink-cursor 1.2s step-end infinite;
+  --animate-magicui-accordion-down: magicui-accordion-down 200ms ease-out;
+  --animate-magicui-accordion-up: magicui-accordion-up 200ms ease-out;
+}
+
+/* Rainbow Button's five gradient stops are shared by both color modes. */
+:root {
+  --color-1: oklch(66.2% 0.225 25.9);
+  --color-2: oklch(60.4% 0.26 302);
+  --color-3: oklch(69.6% 0.165 251);
+  --color-4: oklch(80.2% 0.134 225);
+  --color-5: oklch(90.7% 0.231 133);
+}
+
+@keyframes magicui-gradient {
+  to {
+    background-position: var(--bg-size, 300%) 0;
+  }
+}
+
+@keyframes magicui-shiny-text {
+  0%,
+  90%,
+  100% {
+    background-position: calc(-100% - var(--shiny-width, 100px)) 0;
+  }
+  30%,
+  60% {
+    background-position: calc(100% + var(--shiny-width, 100px)) 0;
+  }
+}
+
+@keyframes magicui-aurora {
+  0%,
+  100% {
+    background-position: 0% 50%;
+    transform: rotate(-5deg) scale(0.9);
+  }
+  25% {
+    background-position: 50% 100%;
+    transform: rotate(5deg) scale(1.1);
+  }
+  50% {
+    background-position: 100% 50%;
+    transform: rotate(-3deg) scale(0.95);
+  }
+  75% {
+    background-position: 50% 0%;
+    transform: rotate(3deg) scale(1.05);
+  }
+}
+
+@keyframes magicui-line-shadow {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 100% -100%;
+  }
+}
+
+@keyframes magicui-marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(calc(-100% - var(--gap, 1rem)));
+  }
+}
+
+@keyframes magicui-marquee-vertical {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(calc(-100% - var(--gap, 1rem)));
+  }
+}
+
+@keyframes magicui-meteor {
+  from {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  to {
+    transform: translateX(-500px);
+    opacity: 0;
+  }
+}
+
+@keyframes magicui-background-position-spin {
+  from {
+    background-position: top center;
+  }
+  to {
+    background-position: bottom center;
+  }
+}
+
+@keyframes magicui-orbit {
+  from {
+    transform: rotate(calc(var(--angle, 0) * 1deg)) translateY(calc(var(--radius, 160) * 1px))
+      rotate(calc(var(--angle, 0) * -1deg));
+  }
+  to {
+    transform: rotate(calc(var(--angle, 0) * 1deg + 360deg))
+      translateY(calc(var(--radius, 160) * 1px)) rotate(calc(var(--angle, 0) * -1deg - 360deg));
+  }
+}
+
+@keyframes magicui-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--pulse-color, oklch(from var(--bg, currentColor) l c h / 0.5));
+  }
+  50% {
+    box-shadow: 0 0 0 var(--distance, 8px)
+      var(--pulse-color, oklch(from var(--bg, currentColor) l c h / 0.5));
+  }
+}
+
+@keyframes magicui-pulse-ripple {
+  from {
+    box-shadow: 0 0 0 0 oklch(from var(--pulse-color, var(--bg, currentColor)) l c h / 1);
+  }
+  to {
+    box-shadow: 0 0 0 var(--distance, 8px)
+      oklch(from var(--pulse-color, var(--bg, currentColor)) l c h / 0);
+  }
+}
+
+@keyframes magicui-rainbow {
+  from {
+    background-position: 0%;
+  }
+  to {
+    background-position: 200%;
+  }
+}
+
+@keyframes magicui-ripple {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(0.9);
+  }
+}
+
+@keyframes magicui-rippling {
+  from {
+    transform: scale(0);
+    opacity: 1;
+  }
+  to {
+    transform: scale(2);
+    opacity: 0;
+  }
+}
+
+@keyframes magicui-shimmer-slide {
+  to {
+    transform: translateX(calc(100cqw - 100%));
+  }
+}
+
+@keyframes magicui-spin-around {
+  from {
+    transform: rotate(0deg);
+  }
+  15%,
+  35% {
+    transform: rotate(90deg);
+  }
+  65%,
+  85% {
+    transform: rotate(270deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes magicui-shine {
+  0%,
+  100% {
+    background-position: 0% 0%;
+  }
+  50% {
+    background-position: 100% 100%;
+  }
+}
+
+@keyframes magicui-blink-cursor {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes magicui-accordion-down {
+  from {
+    height: 0;
+  }
+  to {
+    height: var(--radix-accordion-content-height);
+  }
+}
+
+@keyframes magicui-accordion-up {
+  from {
+    height: var(--radix-accordion-content-height);
+  }
+  to {
+    height: 0;
+  }
+}
+
+/* Pause decorative loops without collapsing orbit positions or changing layout. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-gradient,
+  .animate-shiny-text,
+  .animate-aurora,
+  .after\:animate-line-shadow::after,
+  .animate-marquee,
+  .animate-marquee-vertical,
+  .animate-meteor,
+  .before\:animate-background-position-spin::before,
+  .after\:animate-background-position-spin::after,
+  .animate-orbit,
+  .animate-magicui-pulse,
+  .animate-pulse-ripple,
+  .animate-rainbow,
+  .before\:animate-rainbow::before,
+  .animate-ripple,
+  .animate-shimmer-slide,
+  .animate-spin-around,
+  .motion-safe\:animate-shine,
+  .animate-blink-cursor {
+    animation-play-state: paused;
+  }
+
+  .animate-rippling,
+  .data-\[state\=open\]\:animate-magicui-accordion-down,
+  .data-\[state\=closed\]\:animate-magicui-accordion-up {
+    animation: none;
+  }
+}
