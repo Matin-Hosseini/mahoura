@@ -11,7 +11,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, rm } from 'node:fs/promises';
+import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { Pool, type PoolClient } from 'pg';
@@ -19,6 +19,7 @@ import Redis from 'ioredis';
 import { bufferTransition, waitingParticipants } from './party.buffering';
 import { PARTY_SCHEMA } from './party.schema';
 import { startMkvConversion } from './party.media';
+import { hlsAsset, startHlsPreparation, type HlsStatus } from './party.hls';
 import { PartyTyping } from './party.typing';
 import { PartySfuService } from './party.sfu';
 import {
@@ -60,6 +61,8 @@ type Room = {
   video_type: string | null;
   video_fingerprint: string | null;
   video_conversion: 'ready' | 'failed' | null;
+  hls_status: Exclude<HlsStatus, 'idle'> | null;
+  hls_version: number | null;
   video_version: number;
   playback_revision: number;
   video_completed: boolean;
@@ -148,6 +151,10 @@ export class PartyService implements OnModuleDestroy {
   private readonly typing = new PartyTyping((id) => this.notify(id));
   private readonly sweep?: ReturnType<typeof setInterval>;
   private closing = false;
+  private hlsJob?: {
+    stop: () => void;
+    finished: Promise<void>;
+  };
   private conversion?: {
     id: string;
     stop: () => Promise<boolean>;
@@ -350,12 +357,155 @@ export class PartyService implements OnModuleDestroy {
     await Promise.all([
       rm(mediaId ? this.mediaPath(mediaId, 0) : this.mediaPath(id, version), { force: true }),
       rm(this.convertedPath(id, version), { force: true }),
+      rm(this.hlsPath(id, version), { recursive: true, force: true }),
     ]);
   }
 
   private checkVersion(room: Room, version: number) {
     if (version !== room.video_version)
       throw new ConflictException('The film has changed. Refresh and try again.');
+  }
+
+  private hlsPath(id: string, version: number) {
+    return resolve(this.directory, `hls-${id}-${version}`);
+  }
+
+  private prepareHls() {
+    if (this.closing || this.hlsJob || !this.pool) return;
+    const pool = this.pool;
+    let stopped = false;
+    let preparation: ReturnType<typeof startHlsPreparation> | undefined;
+    const finished = (async () => {
+      const connection = await pool.connect();
+      connection.on('error', () => {
+        stopped = true;
+        preparation?.stop();
+      });
+      try {
+        const lock = await connection.query<{ locked: boolean }>(
+          'SELECT pg_try_advisory_lock(820039) AS locked',
+        );
+        if (!lock.rows[0]?.locked || stopped) return;
+        const candidate = await this.transaction(async (client) => {
+          const { rows } = await client.query<Room>(
+            `SELECT * FROM party_rooms
+             WHERE hls_version=video_version AND hls_status IN ('queued','processing')
+               AND expires_at > clock_timestamp()
+             ORDER BY expires_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+          );
+          const room = rows[0];
+          if (!room || stopped) return;
+          await client.query(
+            "UPDATE party_rooms SET hls_status='processing', revision=revision+1 WHERE id=$1",
+            [room.id],
+          );
+          return room;
+        });
+        if (!candidate || stopped) return;
+        const { id, video_version: version } = candidate;
+        const output = this.hlsPath(id, version);
+        const staging = `${output}.partial`;
+        this.notify(id);
+        try {
+          await rm(output, { recursive: true, force: true });
+          const input =
+            candidate.video_type === MKV
+              ? this.convertedPath(id, version)
+              : this.activePath(candidate);
+          preparation = startHlsPreparation(
+            this.directory,
+            staging,
+            input,
+            candidate.video_type === 'video/webm' ? 'matroska' : 'mov',
+          );
+          if (stopped) preparation.stop();
+          const success = await preparation.result.catch(() => false);
+          if (stopped) return;
+          await this.transaction(async (client) => {
+            const { rows } = await client.query<Room>(
+              'SELECT * FROM party_rooms WHERE id=$1 AND expires_at > clock_timestamp() FOR UPDATE',
+              [id],
+            );
+            const current = rows[0];
+            if (!current || current.video_version !== version || current.hls_version !== version)
+              return;
+            if (success) await rename(staging, output);
+            await client.query(
+              'UPDATE party_rooms SET hls_status=$2, revision=revision+1 WHERE id=$1',
+              [id, success ? 'ready' : 'failed'],
+            );
+          });
+          this.notify(id);
+        } catch (error) {
+          if (stopped) return;
+          await this.transaction(async (client) => {
+            await client.query(
+              `UPDATE party_rooms SET hls_status='failed', revision=revision+1
+               WHERE id=$1 AND video_version=$2 AND hls_version=$2
+                 AND hls_status='processing' AND expires_at > clock_timestamp()`,
+              [id, version],
+            );
+          });
+          this.notify(id);
+          throw error;
+        } finally {
+          await rm(staging, { recursive: true, force: true });
+        }
+      } finally {
+        // Destroy the dedicated connection so the session advisory lock is
+        // released even when a query or the encoder fails.
+        connection.release(true);
+      }
+    })()
+      .catch(() => this.logger.warn('HLS preparation worker failed'))
+      .finally(() => {
+        this.hlsJob = undefined;
+      });
+    this.hlsJob = {
+      stop: () => {
+        stopped = true;
+        preparation?.stop();
+      },
+      finished,
+    };
+  }
+
+  async requestHls(id: string, secret: unknown, body: Record<string, unknown>) {
+    const version = integer(body.version, 0, 2147483647);
+    await this.ready();
+    await this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      this.requireManager(await this.member(client, room, secret));
+      this.checkVersion(room, version);
+      if (!videoReady(room)) throw new ConflictException('Video is not ready.');
+      if (
+        room.hls_version === version &&
+        (room.hls_status === 'ready' ||
+          room.hls_status === 'queued' ||
+          room.hls_status === 'processing')
+      )
+        return;
+      await client.query(
+        "UPDATE party_rooms SET hls_status='queued', hls_version=$2, revision=revision+1 WHERE id=$1",
+        [id, version],
+      );
+    });
+    this.notify(id);
+    this.prepareHls();
+    return this.snapshot(id, secret);
+  }
+
+  async hlsMedia(id: string, secret: unknown, version: number, asset: string) {
+    await this.ready();
+    return this.readOnlyTransaction(async (client) => {
+      const room = await this.room(client, id);
+      await this.member(client, room, secret);
+      this.checkVersion(room, version);
+      const type = hlsAsset(asset);
+      if (!type || room.hls_version !== version || room.hls_status !== 'ready')
+        throw new NotFoundException('Adaptive video is not ready.');
+      return { path: resolve(this.hlsPath(id, version), asset), type };
+    });
   }
 
   private prepareMkv(id: string) {
@@ -668,6 +818,8 @@ export class PartyService implements OnModuleDestroy {
                 room.video_size === room.uploaded &&
                 room.video_conversion === null,
               failed: room.video_conversion === 'failed',
+              hlsStatus:
+                room.hls_version === room.video_version ? (room.hls_status ?? 'idle') : 'idle',
             }
           : null,
         queue: queue.rows.map((film) => ({
@@ -692,6 +844,8 @@ export class PartyService implements OnModuleDestroy {
     // Also restarts interrupted preparation after an API restart. SSE polling
     // schedules waiting rooms once the single conversion slot is available.
     if (state.video?.processing) this.prepareMkv(id);
+    if (state.video?.hlsStatus === 'queued' || state.video?.hlsStatus === 'processing')
+      this.prepareHls();
     return state;
   }
 
@@ -1496,6 +1650,11 @@ export class PartyService implements OnModuleDestroy {
     if (conversion) {
       await conversion.stop();
       await conversion.finished;
+    }
+    const hls = this.hlsJob;
+    if (hls) {
+      hls.stop();
+      await hls.finished;
     }
     this.signals.emit('shutdown');
     this.signals.removeAllListeners();

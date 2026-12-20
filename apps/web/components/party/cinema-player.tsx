@@ -396,6 +396,7 @@ export function CinemaPlayer({
         <video
           ref={video}
           src={src}
+          data-film-src={src}
           data-fit={videoFit}
           playsInline
           preload={playing ? 'auto' : 'metadata'}

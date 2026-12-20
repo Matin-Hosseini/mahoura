@@ -24,6 +24,7 @@
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "cobe": "^0.6.5",
+    "hls.js": "1.6.19",
     "livekit-client": "2.26.2",
     "lucide-react": "^1.83.0",
     "motion": "^14.14.0",

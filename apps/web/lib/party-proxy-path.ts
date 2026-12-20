@@ -4,6 +4,7 @@ const roomRoutes = [
   'join',
   'events',
   'video',
+  'hls(?:/[0-9]{1,10}/(?:(?:master|low|high)\\.m3u8|(?:low|high)-[0-9]{5}\\.ts))?',
   'playback',
   'playback/buffering',
   'chat',

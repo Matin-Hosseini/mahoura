@@ -26,7 +26,7 @@ import {
 import styles from './party.module.css';
 import { followRoom } from './room-stream';
 import { observeBuffering, playbackPlan } from './playback-sync';
-import { CinemaPlayer } from './cinema-player';
+import { AdaptiveCinemaPlayer } from './adaptive-cinema-player';
 import { Playlist } from './playlist';
 import { CallPanel } from './call-panel';
 import { RoomModeration } from './room-moderation';
@@ -271,7 +271,9 @@ export function WatchRoom({ id }: { id: string }) {
       !state?.video?.ready ||
       element.readyState < 1 ||
       command.current ||
-      !element.getAttribute('src')?.endsWith(`?v=${state.video.version}`)
+      !(element.getAttribute('data-film-src') ?? element.getAttribute('src'))?.endsWith(
+        `?v=${state.video.version}`,
+      )
     )
       return;
     const now = state.serverNow + performance.now() - received.current;
@@ -485,7 +487,9 @@ export function WatchRoom({ id }: { id: string }) {
     if (
       !element ||
       !state?.video?.ready ||
-      !element.getAttribute('src')?.endsWith(`?v=${state.video.version}`)
+      !(element.getAttribute('data-film-src') ?? element.getAttribute('src'))?.endsWith(
+        `?v=${state.video.version}`,
+      )
     )
       return;
     if (!live.current) return;
@@ -834,11 +838,15 @@ export function WatchRoom({ id }: { id: string }) {
       <div className={styles.roomGrid}>
         <section ref={playerSection} className={styles.cinema} aria-label="Cinema screen">
           {ready ? (
-            <CinemaPlayer
+            <AdaptiveCinemaPlayer
               key={`${id}:${snapshot.video?.version}`}
               video={video}
               src={`${path}/video?v=${snapshot.video?.version ?? 0}`}
               title={snapshot.video?.name ?? 'Film'}
+              hlsStatus={snapshot.video?.hlsStatus}
+              roomPath={path}
+              version={snapshot.video?.version ?? 0}
+              onPrepared={accept}
               host={host}
               playing={snapshot.playback.playing}
               disabled={busy || queueBusy || !connected}
@@ -870,7 +878,7 @@ export function WatchRoom({ id }: { id: string }) {
               onError={setError}
             >
               {reactionOverlay}
-            </CinemaPlayer>
+            </AdaptiveCinemaPlayer>
           ) : (
             <div className={styles.screen}>
               {!snapshot.video && !uploading && (
