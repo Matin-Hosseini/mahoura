@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS party_rooms (
   CHECK (max_participants BETWEEN 2 AND 8)
 );
 -- Idempotent migrations for existing development and production databases.
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS room_locked boolean NOT NULL DEFAULT false;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS buffering_ids uuid[] NOT NULL DEFAULT '{}';
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS buffer_again_at timestamptz;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_conversion text;
@@ -52,6 +53,9 @@ CREATE TABLE IF NOT EXISTS party_participants (
   left_at timestamptz,
   UNIQUE (room_id, token_hash)
 );
+ALTER TABLE party_participants ADD COLUMN IF NOT EXISTS allow_microphone boolean NOT NULL DEFAULT true;
+ALTER TABLE party_participants ADD COLUMN IF NOT EXISTS allow_camera boolean NOT NULL DEFAULT true;
+ALTER TABLE party_participants ADD COLUMN IF NOT EXISTS allow_screen_share boolean NOT NULL DEFAULT true;
 CREATE INDEX IF NOT EXISTS party_participants_active
   ON party_participants (room_id, joined_at) WHERE status = 'active';
 CREATE UNIQUE INDEX IF NOT EXISTS party_participants_one_active_owner
@@ -92,6 +96,18 @@ SELECT gen_random_uuid(), r.id, r.guest_hash, 'participant', 1,
 FROM party_rooms r
 JOIN party_participants p ON p.room_id = r.id AND p.role = 'owner' AND p.status = 'active'
 ON CONFLICT (token_hash) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS party_moderation_log (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  room_id uuid NOT NULL REFERENCES party_rooms(id) ON DELETE CASCADE,
+  actor_id uuid NOT NULL,
+  actor_name text NOT NULL,
+  target_id uuid,
+  target_name text,
+  action text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS party_moderation_log_room ON party_moderation_log (room_id,id DESC);
 
 CREATE TABLE IF NOT EXISTS party_queue (
   id uuid PRIMARY KEY,

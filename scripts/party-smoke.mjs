@@ -210,6 +210,29 @@ try {
     json: { invite: 'wrong', name: 'Intruder' },
     status: 401,
   });
+  await call(`${room}/moderation/lock`, {
+    method: 'PATCH',
+    json: { locked: true },
+    status: 401,
+  });
+  const lockedRoom = await json(`${room}/moderation/lock`, {
+    method: 'PATCH',
+    cookie: host,
+    json: { locked: true },
+  });
+  assert.equal(lockedRoom.roomLocked, true);
+  await call(`${room}/join`, {
+    method: 'POST',
+    json: { invite: initial.invite, name: 'Locked admission' },
+    status: 409,
+  });
+  const unlockedRoom = await json(`${room}/moderation/lock`, {
+    method: 'PATCH',
+    cookie: host,
+    json: { locked: false },
+  });
+  assert.equal(unlockedRoom.roomLocked, false);
+  assert(unlockedRoom.moderationLog.some((event) => event.action === 'Room locked'));
   const joined = await call(`${room}/join`, {
     method: 'POST',
     json: { invite: initial.invite, name: 'Smoke Guest' },
@@ -275,6 +298,63 @@ try {
   const multi = await json(room, { cookie: host });
   assert.equal(multi.participants.length, 4);
   assert.equal(multi.permissions.groupCall, mediaEnabledForRoom);
+  const guestBeforeModeration = await json(room, { cookie: guest });
+  const guestMediaPath = `${room}/participants/${guestBeforeModeration.participantId}/media`;
+  const blockMic = { source: 'microphone', allowed: false };
+  await call(`${room}/moderation/lock`, {
+    method: 'PATCH',
+    cookie: guest,
+    json: { locked: true },
+    status: 403,
+  });
+  await call(guestMediaPath, { method: 'PATCH', json: blockMic, status: 401 });
+  await call(guestMediaPath, {
+    method: 'PATCH',
+    cookie: thirdMember,
+    json: blockMic,
+    status: 403,
+  });
+  await call(`${room}/participants/${initial.participantId}/media`, {
+    method: 'PATCH',
+    cookie: moderator,
+    json: blockMic,
+    status: 403,
+  });
+  const blocked = await json(guestMediaPath, {
+    method: 'PATCH',
+    cookie: moderator,
+    json: blockMic,
+  });
+  assert.equal(
+    blocked.participants.find((person) => person.id === guestBeforeModeration.participantId)
+      .mediaPermissions.microphone,
+    false,
+  );
+  const guestAfterModeration = await json(room, { cookie: guest });
+  assert.equal(guestAfterModeration.moderationLog.length, 0);
+  assert.equal(
+    guestAfterModeration.participants.find(
+      (person) => person.id === guestBeforeModeration.participantId,
+    ).mediaPermissions.microphone,
+    false,
+  );
+  if (mediaEnabledForRoom) {
+    const restrictedMedia = await json(`${room}/call/token`, {
+      method: 'POST',
+      cookie: guest,
+      json: {},
+    });
+    const claims = JSON.parse(Buffer.from(restrictedMedia.token.split('.')[1], 'base64url'));
+    assert.equal(claims.video.canPublish, true);
+    assert(claims.video.canPublishSources.includes('camera'));
+    assert(!claims.video.canPublishSources.includes('microphone'));
+  }
+  await json(guestMediaPath, {
+    method: 'PATCH',
+    cookie: host,
+    json: { source: 'microphone', allowed: true },
+  });
+  console.log(`${mode}: room locking, moderation RBAC and media policy OK.`);
   if (mediaEnabledForRoom) {
     const moderatorMedia = await json(`${room}/call/token`, {
       method: 'POST',
@@ -374,11 +454,18 @@ try {
     json: { role: 'participant' },
   });
   assert.equal((await json(room, { cookie: fourthMember })).participantRole, 'participant');
-  await json(`${room}/participants/${fourthParticipant.id}/role`, {
+  await json(`${room}/participants/${fourthParticipant.id}/media`, {
+    method: 'PATCH',
+    cookie: host,
+    json: { source: 'screenShare', allowed: false },
+  });
+  const transferred = await json(`${room}/participants/${fourthParticipant.id}/role`, {
     method: 'PATCH',
     cookie: host,
     json: { role: 'owner' },
   });
+  const newOwner = transferred.participants.find((person) => person.id === fourthParticipant.id);
+  assert.equal(newOwner.mediaPermissions.screenShare, true);
   assert.equal((await json(room, { cookie: host })).participantRole, 'moderator');
   await json(`${room}/participants/${initial.participantId}/role`, {
     method: 'PATCH',

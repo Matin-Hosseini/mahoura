@@ -22,6 +22,12 @@ import { startMkvConversion } from './party.media';
 import { PartyTyping } from './party.typing';
 import { PartySfuService } from './party.sfu';
 import {
+  defaultMediaPermissions,
+  mediaPermissionChange,
+  requireModerationTarget,
+  type MediaPermissions,
+} from './party.moderation';
+import {
   CHUNK_BYTES,
   MAX_VIDEO_BYTES,
   ROOM_HOURS,
@@ -65,6 +71,7 @@ type Room = {
   buffering_ids: string[];
   buffer_again_at: Date | null;
   max_participants: number;
+  room_locked: boolean;
 };
 type Participant = {
   id: string;
@@ -75,6 +82,24 @@ type Participant = {
   status: 'active' | 'left' | 'kicked';
   joined_at: Date;
   joined_via_invite_id: string | null;
+  allow_microphone: boolean;
+  allow_camera: boolean;
+  allow_screen_share: boolean;
+};
+type MediaRow = Pick<Participant, 'allow_microphone' | 'allow_camera' | 'allow_screen_share'>;
+function mediaPermissions(member: MediaRow): MediaPermissions {
+  return {
+    microphone: member.allow_microphone,
+    camera: member.allow_camera,
+    screenShare: member.allow_screen_share,
+  };
+}
+type ModerationRow = {
+  id: string;
+  actor_name: string;
+  target_name: string | null;
+  action: string;
+  created_at: Date;
 };
 type InviteRow = {
   id: string;
@@ -481,6 +506,8 @@ export class PartyService implements OnModuleDestroy {
       const currentInvite = invitation.rows[0];
       if (!currentInvite || currentInvite.revoked_at || currentInvite.expires_at <= new Date())
         throw new UnauthorizedException('This invitation is invalid or expired.');
+      if (room.room_locked)
+        throw new ConflictException('This room is locked. Ask a room manager to unlock it.');
       if (currentInvite.uses >= currentInvite.max_uses)
         throw new ConflictException('This invitation has reached its usage limit.');
       await client.query(
@@ -544,13 +571,11 @@ export class PartyService implements OnModuleDestroy {
         'SELECT * FROM party_queue WHERE room_id=$1 ORDER BY ordinal',
         [id],
       );
-      const participants = await client.query<{
-        id: string;
-        name: string;
-        role: ParticipantRole;
-        joined_at: Date;
-      }>(
-        `SELECT id,name,role,joined_at FROM party_participants
+      const participants = await client.query<
+        Pick<Participant, 'id' | 'name' | 'role' | 'joined_at'> & MediaRow
+      >(
+        `SELECT id,name,role,joined_at,allow_microphone,allow_camera,allow_screen_share
+         FROM party_participants
          WHERE room_id=$1 AND status='active' ORDER BY joined_at,id`,
         [id],
       );
@@ -581,6 +606,13 @@ export class PartyService implements OnModuleDestroy {
           : { rowCount: 0 };
       const now = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
       const isManager = member.role === 'owner' || member.role === 'moderator';
+      const moderationLog = isManager
+        ? await client.query<ModerationRow>(
+            `SELECT id,actor_name,target_name,action,created_at FROM party_moderation_log
+             WHERE room_id=$1 ORDER BY id DESC LIMIT 20`,
+            [id],
+          )
+        : { rows: [] };
       return {
         id,
         role,
@@ -593,11 +625,20 @@ export class PartyService implements OnModuleDestroy {
           closeRoom: member.role === 'owner',
           groupCall: this.sfu.enabled,
         },
+        roomLocked: room.room_locked,
+        moderationLog: moderationLog.rows.map((event) => ({
+          id: event.id,
+          actorName: event.actor_name,
+          targetName: event.target_name,
+          action: event.action,
+          createdAt: event.created_at.toISOString(),
+        })),
         participants: participants.rows.map((participant) => ({
           id: participant.id,
           name: participant.name,
           role: participant.role,
           joinedAt: participant.joined_at.toISOString(),
+          mediaPermissions: mediaPermissions(participant),
         })),
         maxParticipants: room.max_participants,
         invites: invites.rows.map((invite) => ({
@@ -1013,6 +1054,7 @@ export class PartyService implements OnModuleDestroy {
         id: member.id,
         name: member.name,
         role: member.role,
+        mediaPermissions: mediaPermissions(member),
       });
     });
   }
@@ -1168,6 +1210,87 @@ export class PartyService implements OnModuleDestroy {
     return { ok: true };
   }
 
+  private async recordModeration(
+    client: PoolClient,
+    roomId: string,
+    actor: Participant,
+    action: string,
+    target?: Participant,
+  ) {
+    await client.query(
+      `INSERT INTO party_moderation_log(room_id,actor_id,actor_name,target_id,target_name,action)
+       VALUES($1,$2,$3,$4,$5,$6)`,
+      [roomId, actor.id, actor.name, target?.id ?? null, target?.name ?? null, action],
+    );
+    await client.query(
+      `DELETE FROM party_moderation_log WHERE room_id=$1 AND id NOT IN
+       (SELECT id FROM party_moderation_log WHERE room_id=$1 ORDER BY id DESC LIMIT 100)`,
+      [roomId],
+    );
+  }
+
+  async setRoomLocked(id: string, secret: unknown, locked: unknown) {
+    if (typeof locked !== 'boolean') throw new BadRequestException('Invalid room lock state.');
+    await this.ready();
+    await this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      const actor = await this.member(client, room, secret, true);
+      this.requireManager(actor);
+      if (room.room_locked === locked) return;
+      await client.query('UPDATE party_rooms SET room_locked=$2,revision=revision+1 WHERE id=$1', [
+        id,
+        locked,
+      ]);
+      await this.recordModeration(client, id, actor, locked ? 'Room locked' : 'Room unlocked');
+    });
+    this.notify(id);
+    return this.snapshot(id, secret);
+  }
+
+  async setMediaPermission(
+    id: string,
+    secret: unknown,
+    participantId: string,
+    body: Record<string, unknown>,
+  ) {
+    if (!validId(participantId)) throw new NotFoundException('Participant not found.');
+    const { source, allowed } = mediaPermissionChange(body);
+    await this.ready();
+    await this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      const actor = await this.member(client, room, secret, true);
+      this.requireManager(actor);
+      const { rows } = await client.query<Participant>(
+        `SELECT * FROM party_participants
+         WHERE room_id=$1 AND id=$2 AND status='active' FOR UPDATE`,
+        [id, participantId],
+      );
+      const target = rows[0];
+      if (!target) throw new NotFoundException('Participant not found.');
+      requireModerationTarget(actor, target);
+      const previous = mediaPermissions(target);
+      const next = { ...previous, [source]: allowed };
+      // Always reapply on retries to repair a previous uncertain SFU response.
+      await this.sfu.updateMediaPermissions(id, target.id, next);
+      if (previous[source] === allowed) return;
+      await client.query(
+        `UPDATE party_participants SET allow_microphone=$3,allow_camera=$4,allow_screen_share=$5
+         WHERE room_id=$1 AND id=$2`,
+        [id, participantId, next.microphone, next.camera, next.screenShare],
+      );
+      await this.recordModeration(
+        client,
+        id,
+        actor,
+        `${source}: ${allowed ? 'allowed' : 'blocked'}`,
+        target,
+      );
+      await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+    });
+    this.notify(id);
+    return this.snapshot(id, secret);
+  }
+
   async removeParticipant(id: string, secret: unknown, participantId: string) {
     if (!validId(participantId)) throw new NotFoundException('Participant not found.');
     await this.ready();
@@ -1204,6 +1327,7 @@ export class PartyService implements OnModuleDestroy {
         'UPDATE party_invites SET revoked_at=clock_timestamp() WHERE room_id=$1 AND created_by=$2 AND revoked_at IS NULL',
         [id, participantId],
       );
+      await this.recordModeration(client, id, actor, 'Participant removed', target);
       await this.syncMembership(client, id);
       await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
     });
@@ -1240,6 +1364,15 @@ export class PartyService implements OnModuleDestroy {
       if (target.id === actor.id && requestedRole !== 'owner')
         throw new ConflictException('Transfer ownership before changing your own role.');
       if (requestedRole === 'owner' && target.id !== actor.id) {
+        // The new owner must not inherit a publishing restriction they cannot change.
+        if (Object.values(mediaPermissions(target)).some((allowed) => !allowed)) {
+          await this.sfu.updateMediaPermissions(id, target.id, defaultMediaPermissions);
+          await client.query(
+            `UPDATE party_participants SET allow_microphone=true,allow_camera=true,allow_screen_share=true
+             WHERE room_id=$1 AND id=$2`,
+            [id, target.id],
+          );
+        }
         // Demote first to satisfy the partial unique index for active owners.
         await client.query(
           `UPDATE party_participants SET role='moderator' WHERE room_id=$1 AND id=$2`,
@@ -1262,6 +1395,8 @@ export class PartyService implements OnModuleDestroy {
           [id, participantId],
         );
       }
+      if (target.role !== requestedRole)
+        await this.recordModeration(client, id, actor, `Role changed to ${requestedRole}`, target);
       await this.syncMembership(client, id);
       await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
     });

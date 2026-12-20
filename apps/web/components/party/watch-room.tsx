@@ -29,6 +29,7 @@ import { observeBuffering, playbackPlan } from './playback-sync';
 import { CinemaPlayer } from './cinema-player';
 import { Playlist } from './playlist';
 import { CallPanel } from './call-panel';
+import { RoomModeration } from './room-moderation';
 import { BrandArtwork, BrandMark } from '../brand/brand-mark';
 import { EntryCard, EntryShell, EntrySubmit } from './entry-shell';
 import entryStyles from './entry.module.css';
@@ -1121,6 +1122,13 @@ export function WatchRoom({ id }: { id: string }) {
               </div>
             )}
           </section>
+          <RoomModeration
+            key={`${id}:${snapshot.participantId}`}
+            path={path}
+            snapshot={snapshot}
+            connected={connected}
+            onSnapshot={accept}
+          />
           {snapshot.permissions.groupCall ? (
             <CallPanel
               key={`${id}:${snapshot.participantId}`}
@@ -1132,6 +1140,10 @@ export function WatchRoom({ id }: { id: string }) {
               }
               connected={connected}
               maxParticipants={snapshot.maxParticipants}
+              mediaPermissions={
+                snapshot.participants.find((person) => person.id === snapshot.participantId)
+                  ?.mediaPermissions
+              }
             />
           ) : (
             <p className={styles.groupCallNotice} role="status">

@@ -12,9 +12,10 @@ const roomRoutes = [
   'presence',
   'call/token',
   'leave',
+  'moderation/lock',
   `queue(?:/(?:select|move|${roomId}))?`,
   `invites(?:/${roomId})?`,
-  `participants/${roomId}(?:/role)?`,
+  `participants/${roomId}(?:/(?:role|media))?`,
 ].join('|');
 
 const allowedPartyProxyPath = new RegExp(`^rooms(?:/${roomId}(?:/(?:${roomRoutes}))?)?$`);

@@ -303,6 +303,27 @@ export class PartyController {
     return this.party.revokeInvite(id, credential(req, id), inviteId);
   }
 
+  @Patch(':id/moderation/lock')
+  @Header('Cache-Control', 'no-store')
+  setRoomLocked(
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.party.setRoomLocked(id, credential(req, id), body?.locked);
+  }
+
+  @Patch(':id/participants/:participantId/media')
+  @Header('Cache-Control', 'no-store')
+  setMediaPermission(
+    @Param('id') id: string,
+    @Param('participantId') participantId: string,
+    @Req() req: Request,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.party.setMediaPermission(id, credential(req, id), participantId, body ?? {});
+  }
+
   @Delete(':id/participants/:participantId')
   removeParticipant(
     @Param('id') id: string,

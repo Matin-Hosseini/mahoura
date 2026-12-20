@@ -6,6 +6,11 @@ export type PartyEvent = {
   participant_id: string | null;
   participant_name: string | null;
 };
+export type MediaPermissions = {
+  microphone: boolean;
+  camera: boolean;
+  screenShare: boolean;
+};
 export type Snapshot = {
   id: string;
   role: 'host' | 'guest';
@@ -18,11 +23,20 @@ export type Snapshot = {
     closeRoom: boolean;
     groupCall: boolean;
   };
+  roomLocked?: boolean;
+  moderationLog?: {
+    id: string;
+    actorName: string;
+    targetName: string | null;
+    action: string;
+    createdAt: string;
+  }[];
   participants: {
     id: string;
     name: string;
     role: 'owner' | 'moderator' | 'participant';
     joinedAt: string;
+    mediaPermissions?: MediaPermissions;
   }[];
   maxParticipants: number;
   invites: {

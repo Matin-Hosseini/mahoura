@@ -1,5 +1,5 @@
 import { ServiceUnavailableException } from '@nestjs/common';
-import type { RoomServiceClient } from 'livekit-server-sdk';
+import { TrackSource, type RoomServiceClient } from 'livekit-server-sdk';
 import { PartySfuService } from './party.sfu';
 
 const config = {
@@ -12,6 +12,7 @@ const config = {
 
 type MockRoom = { name: string; maxParticipants?: number };
 type MockParticipant = { identity: string };
+type MockMediaParticipant = { tracks: { source: TrackSource; sid: string; muted: boolean }[] };
 type RemoveParticipantOptions = { revokeTokenTs?: bigint };
 
 type RoomServiceMocks = {
@@ -20,6 +21,8 @@ type RoomServiceMocks = {
   listParticipants: jest.Mock<Promise<MockParticipant[]>, [string]>;
   removeParticipant: jest.Mock<Promise<void>, [string, string, RemoveParticipantOptions?]>;
   deleteRoom: jest.Mock<Promise<void>, [string]>;
+  updateParticipant: jest.Mock<Promise<MockMediaParticipant>, [string, string, unknown]>;
+  mutePublishedTrack: jest.Mock<Promise<void>, [string, string, string, boolean]>;
 };
 
 function fakeRoomService() {
@@ -31,6 +34,12 @@ function fakeRoomService() {
       .fn<Promise<void>, [string, string, RemoveParticipantOptions?]>()
       .mockResolvedValue(undefined),
     deleteRoom: jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined),
+    updateParticipant: jest
+      .fn<Promise<MockMediaParticipant>, [string, string, unknown]>()
+      .mockResolvedValue({ tracks: [] }),
+    mutePublishedTrack: jest
+      .fn<Promise<void>, [string, string, string, boolean]>()
+      .mockResolvedValue(undefined),
   };
 
   return {
@@ -92,6 +101,66 @@ describe('PartySfuService', () => {
       canPublishData: false,
     });
     expect(payload.metadata).toContain('"role":"moderator"');
+  });
+
+  it('issues a listen-only token when all publishing sources are disabled', async () => {
+    const { client: rooms } = fakeRoomService();
+    const sfu = new PartySfuService(config, rooms);
+    const issued = await sfu.issueToken('room-id', 8, {
+      id: 'participant-id',
+      name: 'Listener',
+      role: 'participant',
+      mediaPermissions: { microphone: false, camera: false, screenShare: false },
+    });
+    expect(decodePayload(issued.token).video).toMatchObject({
+      canPublish: false,
+      canSubscribe: true,
+      canPublishData: false,
+    });
+  });
+
+  it('updates live publishing permissions and mutes disallowed tracks', async () => {
+    const { client: rooms, mocks } = fakeRoomService();
+    const sfu = new PartySfuService(config, rooms);
+    mocks.updateParticipant.mockResolvedValueOnce({
+      tracks: [
+        { source: TrackSource.MICROPHONE, sid: 'mic', muted: false },
+        { source: TrackSource.CAMERA, sid: 'camera', muted: false },
+        { source: TrackSource.SCREEN_SHARE_AUDIO, sid: 'screen-audio', muted: false },
+      ],
+    });
+    await sfu.updateMediaPermissions('room-id', 'participant-id', {
+      microphone: false,
+      camera: true,
+      screenShare: false,
+    });
+    expect(mocks.updateParticipant).toHaveBeenCalledWith('mahoura-room-id', 'participant-id', {
+      permission: {
+        canPublish: true,
+        canPublishSources: [TrackSource.CAMERA],
+        canSubscribe: true,
+        canPublishData: false,
+        canUpdateMetadata: false,
+      },
+    });
+    expect(mocks.mutePublishedTrack.mock.calls).toEqual([
+      ['mahoura-room-id', 'participant-id', 'mic', true],
+      ['mahoura-room-id', 'participant-id', 'screen-audio', true],
+    ]);
+  });
+
+  it('accepts offline permission updates but surfaces unexpected SFU failures', async () => {
+    const { client: rooms, mocks } = fakeRoomService();
+    const sfu = new PartySfuService(config, rooms);
+    const policy = { microphone: false, camera: true, screenShare: false };
+    mocks.updateParticipant.mockRejectedValueOnce(new Error('participant not found'));
+    await expect(
+      sfu.updateMediaPermissions('room-id', 'participant-id', policy),
+    ).resolves.toBeUndefined();
+    mocks.updateParticipant.mockRejectedValueOnce(new Error('network error'));
+    await expect(
+      sfu.updateMediaPermissions('room-id', 'participant-id', policy),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   it('does not recreate an already existing LiveKit room', async () => {
