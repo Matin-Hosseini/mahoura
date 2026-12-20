@@ -129,3 +129,7 @@ Participants can adjust or locally mute individual voices and view media connect
 ## Room moderation
 
 Room managers can lock admission and control individual media publication permissions. Recent moderation events are visible to room managers. See [Phase 7 — Room moderation](docs/phase-7-room-moderation.md) for access rules, verification and SFU limitations.
+
+## Advanced cinema controls
+
+Viewers can switch local subtitle files and delay settings, choose supported native audio tracks, use Picture-in-Picture, adjust video presentation and save a personal playback bookmark. See [Phase 8 — Advanced cinema controls](docs/phase-8-cinema-controls.md) for behavior and browser limits.

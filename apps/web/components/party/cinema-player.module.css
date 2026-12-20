@@ -462,3 +462,39 @@
     width: 44px;
   }
 }
+
+.player video[data-fit='cover'] {
+  object-fit: cover;
+}
+.controls .timeDisplay {
+  width: auto;
+  min-width: 0;
+  padding-inline: 5px;
+  background: transparent;
+  border-radius: 6px;
+}
+.pipLabel {
+  font-size: 10px;
+  font-weight: 700;
+}
+.captions[data-background='solid'] span {
+  background: #000;
+}
+.captions[data-background='clear'] span {
+  background: transparent;
+  text-shadow:
+    0 1px 3px #000,
+    0 0 5px #000,
+    1px 1px 0 #000;
+}
+.delayInput {
+  min-width: 0;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  color: var(--brand-text);
+  background: var(--brand-raised);
+  border: 1px solid var(--brand-border);
+  border-radius: 8px;
+  font: inherit;
+}

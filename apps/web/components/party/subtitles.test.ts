@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { activeSubtitles, maxSubtitleBytes, parseSubtitles, readSubtitles } from './subtitles';
+import {
+  activeSubtitles,
+  boundedSubtitleDelay,
+  maxSubtitleBytes,
+  parseSubtitles,
+  readSubtitles,
+} from './subtitles';
 
 describe('local subtitles', () => {
+  it('rounds fine delay to tenths of a second and clamps unsafe values', () => {
+    expect(boundedSubtitleDelay(0.13)).toBe(0.1);
+    expect(boundedSubtitleDelay(-0.74)).toBe(-0.7);
+    expect(boundedSubtitleDelay(40)).toBe(30);
+    expect(boundedSubtitleDelay(-40)).toBe(-30);
+    expect(boundedSubtitleDelay(NaN)).toBe(0);
+  });
   it('parses Persian and English SRT with BOM, CRLF and overlapping cues', () => {
     const cues = parseSubtitles(
       '\uFEFF2\r\n00:00:02,000 --> 00:00:04,000\r\nسلام\r\n\r\n1\r\n00:00:01,000 --> 00:00:03,000\r\n<i>Hello</i>\r\n',
