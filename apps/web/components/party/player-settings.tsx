@@ -2,6 +2,9 @@
 
 import { useEffect, useRef } from 'react';
 import { LuX } from 'react-icons/lu';
+import { clock } from './protocol';
+import { maxSubtitleTracks, type LocalSubtitleTrack } from './subtitles';
+import type { CaptionBackground, NativeAudioOption, VideoFit } from './cinema-media';
 import styles from './cinema-player.module.css';
 
 export type SubtitleSize = 'small' | 'normal' | 'large';
@@ -11,10 +14,26 @@ export type SkipSeconds = (typeof skipOptions)[number];
 type Props = {
   id: string;
   name: string | undefined;
+  subtitleTracks: readonly Pick<LocalSubtitleTrack, 'id' | 'name'>[];
+  selectedSubtitle: number | null;
   enabled: boolean;
   delay: number;
   size: SubtitleSize;
   skip: SkipSeconds;
+  videoFit: VideoFit;
+  captionBackground: CaptionBackground;
+  audioOptions: readonly NativeAudioOption[];
+  audioError: string;
+  bookmark: number | null;
+  bookmarkError: string;
+  canBookmark: boolean;
+  canSeekBookmark: boolean;
+  onVideoFit: (fit: VideoFit) => void;
+  onCaptionBackground: (background: CaptionBackground) => void;
+  onAudioTrack: (index: number) => void;
+  onSaveBookmark: () => void;
+  onSeekBookmark: () => void;
+  onSelectSubtitle: (id: number) => void;
   loading: boolean;
   error: string;
   onClose: () => void;
@@ -29,10 +48,26 @@ type Props = {
 export function PlayerSettings({
   id,
   name,
+  subtitleTracks,
+  selectedSubtitle,
   enabled,
   delay,
   size,
   skip,
+  videoFit,
+  captionBackground,
+  audioOptions,
+  audioError,
+  bookmark,
+  bookmarkError,
+  canBookmark,
+  canSeekBookmark,
+  onVideoFit,
+  onCaptionBackground,
+  onAudioTrack,
+  onSaveBookmark,
+  onSeekBookmark,
+  onSelectSubtitle,
   loading,
   error,
   onClose,
@@ -56,7 +91,7 @@ export function PlayerSettings({
         </button>
       </header>
       <div className={styles.settingsBody}>
-        <p>Only affects your player. Your partner stays in sync.</p>
+        <p>Display and audio settings are local. Playback controls affect the room.</p>
         <label className={styles.settingsField}>
           Skip interval
           <select
@@ -73,6 +108,67 @@ export function PlayerSettings({
             ))}
           </select>
         </label>
+        <label className={styles.settingsField}>
+          Video fit
+          <select
+            value={videoFit}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === 'contain' || value === 'cover') onVideoFit(value);
+            }}
+          >
+            <option value="contain">Fit whole picture</option>
+            <option value="cover">Fill screen (crop edges)</option>
+          </select>
+        </label>
+        <fieldset className={styles.subtitleSettings}>
+          <legend>Movie audio</legend>
+          {audioOptions.length > 1 ? (
+            <label className={styles.settingsField}>
+              Audio track
+              <select
+                value={audioOptions.find((option) => option.enabled)?.index ?? ''}
+                onChange={(event) => onAudioTrack(Number(event.target.value))}
+              >
+                <option value="" disabled>
+                  No track selected
+                </option>
+                {audioOptions.map((option) => (
+                  <option key={option.index} value={option.index}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <p>No alternate audio tracks exposed by this browser.</p>
+          )}
+          {audioError && (
+            <p className={styles.subtitleError} role="alert">
+              {audioError}
+            </p>
+          )}
+        </fieldset>
+        <fieldset className={styles.subtitleSettings}>
+          <legend>Saved position</legend>
+          <p>Keep a personal bookmark in this tab. Seeking will move the whole room.</p>
+          {bookmark !== null && <p>Saved at {clock(bookmark)}</p>}
+          <button type="button" disabled={!canBookmark} onClick={onSaveBookmark}>
+            Save current position
+          </button>
+          <button
+            type="button"
+            disabled={bookmark === null || !canSeekBookmark}
+            onClick={onSeekBookmark}
+          >
+            Seek room to saved position
+          </button>
+          {bookmarkError && (
+            <p className={styles.subtitleError} role="alert">
+              {bookmarkError}
+            </p>
+          )}
+        </fieldset>
         <fieldset className={styles.subtitleSettings}>
           <legend>Subtitles</legend>
           <label className={styles.settingsField}>
@@ -80,6 +176,7 @@ export function PlayerSettings({
             <input
               type="file"
               accept=".srt,.vtt,text/vtt,application/x-subrip"
+              disabled={loading || subtitleTracks.length >= maxSubtitleTracks}
               onChange={(event) => {
                 const file = event.currentTarget.files?.[0];
                 if (file) onFile(file);
@@ -87,7 +184,10 @@ export function PlayerSettings({
               }}
             />
           </label>
-          <p>Local only · UTF-8 recommended · 2 MiB maximum</p>
+          <p>Local only · UTF-8 recommended · 2 MiB per file · Up to {maxSubtitleTracks} tracks</p>
+          <p>
+            {subtitleTracks.length}/{maxSubtitleTracks} subtitle tracks loaded
+          </p>
           {loading && <p role="status">Reading subtitles…</p>}
           {error && (
             <p className={styles.subtitleError} role="alert">
@@ -96,9 +196,27 @@ export function PlayerSettings({
           )}
           {name && (
             <>
+              {subtitleTracks.length > 1 && (
+                <label className={styles.settingsField}>
+                  Subtitle track
+                  <select
+                    value={selectedSubtitle ?? ''}
+                    onChange={(event) => onSelectSubtitle(Number(event.target.value))}
+                  >
+                    {subtitleTracks.map((track) => (
+                      <option key={track.id} value={track.id}>
+                        {track.name}
+                        {subtitleTracks.filter((item) => item.name === track.name).length > 1
+                          ? ` (#${track.id})`
+                          : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <div className={styles.settingsFile}>
-                <span dir="auto">{name}</span>
-                <button type="button" onClick={onRemove}>
+                {subtitleTracks.length === 1 && <span dir="auto">{name}</span>}
+                <button type="button" disabled={loading} onClick={onRemove}>
                   Remove
                 </button>
               </div>
@@ -136,6 +254,21 @@ export function PlayerSettings({
                     +0.5 s
                   </button>
                 </div>
+                <label className={styles.settingsField}>
+                  Fine delay (seconds)
+                  <input
+                    className={styles.delayInput}
+                    type="number"
+                    min={-30}
+                    max={30}
+                    step={0.1}
+                    value={delay}
+                    onChange={(event) => {
+                      if (Number.isFinite(event.target.valueAsNumber))
+                        onDelay(event.target.valueAsNumber);
+                    }}
+                  />
+                </label>
               </div>
               <label className={styles.settingsField}>
                 Subtitle size
@@ -151,12 +284,28 @@ export function PlayerSettings({
                   <option value="large">Large</option>
                 </select>
               </label>
+              <label className={styles.settingsField}>
+                Subtitle background
+                <select
+                  value={captionBackground}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (value === 'soft' || value === 'solid' || value === 'clear')
+                      onCaptionBackground(value);
+                  }}
+                >
+                  <option value="soft">Translucent</option>
+                  <option value="solid">Solid black</option>
+                  <option value="clear">Text shadow</option>
+                </select>
+              </label>
             </>
           )}
         </fieldset>
+        <p>Native Picture-in-Picture may not show custom subtitles or room overlays.</p>
         <p>
-          Shortcuts: K / Space · Play/pause, ← / → · Skip, C · Subtitles, M · Mute, F · Fullscreen,
-          T · Cinema focus.
+          Shortcuts: K / Space · Play/pause, J / L or ← / → · Skip, ↑ / ↓ · Volume, 0–9 · Seek room,
+          C · Subtitles, M · Mute, F · Fullscreen, T · Cinema focus.
         </p>
       </div>
     </section>

@@ -27,7 +27,26 @@ import { clock } from './protocol';
 import { startAmbientLighting, useAmbientPreference } from './ambient-light';
 import styles from './cinema-player.module.css';
 import { PlayerSettings, type SkipSeconds, type SubtitleSize } from './player-settings';
-import { activeSubtitles, readSubtitles, type SubtitleTrack } from './subtitles';
+import {
+  activeSubtitles,
+  boundedSubtitleDelay,
+  maxSubtitleTracks,
+  readSubtitles,
+  type LocalSubtitleTrack,
+} from './subtitles';
+import {
+  audioTrackOptions,
+  canPictureInPicture,
+  nativeAudioTracks,
+  observeNativeAudioTracks,
+  readBookmark,
+  saveBookmark,
+  selectAudioTrack,
+  volumeStep,
+  type CaptionBackground,
+  type NativeAudioOption,
+  type VideoFit,
+} from './cinema-media';
 
 type Props = {
   video: RefObject<HTMLVideoElement | null>;
@@ -50,6 +69,20 @@ type Props = {
   onError: (message: string) => void;
   children?: ReactNode;
 };
+
+const playerShortcuts = new Set([
+  ' ',
+  'k',
+  'j',
+  'l',
+  'arrowleft',
+  'arrowright',
+  'arrowup',
+  'arrowdown',
+  'm',
+  'f',
+  'c',
+]);
 
 function applyVideoAudioSettings(element: HTMLVideoElement, volume: number, muted: boolean) {
   element.volume = volume;
@@ -97,9 +130,21 @@ export function CinemaPlayer({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [skip, setSkip] = useState<SkipSeconds>(10);
   const [subtitleSize, setSubtitleSize] = useState<SubtitleSize>('normal');
-  const [subtitleDelay, setSubtitleDelay] = useState(0);
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(false);
-  const [subtitleTrack, setSubtitleTrack] = useState<SubtitleTrack | null>(null);
+  const [subtitleTracks, setSubtitleTracks] = useState<LocalSubtitleTrack[]>([]);
+  const [selectedSubtitle, setSelectedSubtitle] = useState<number | null>(null);
+  const subtitleTrack = subtitleTracks.find((track) => track.id === selectedSubtitle);
+  const subtitleDelay = subtitleTrack?.delay ?? 0;
+  const [captionBackground, setCaptionBackground] = useState<CaptionBackground>('soft');
+  const [videoFit, setVideoFit] = useState<VideoFit>('contain');
+  const [audioOptions, setAudioOptions] = useState<NativeAudioOption[]>([]);
+  const [audioError, setAudioError] = useState('');
+  const [pipSupported, setPipSupported] = useState(false);
+  const [pipActive, setPipActive] = useState(false);
+  const pipPending = useRef(false);
+  const [bookmark, setBookmark] = useState<number | null>(null);
+  const [bookmarkError, setBookmarkError] = useState('');
+  const [remainingTime, setRemainingTime] = useState(false);
   const [subtitleLoading, setSubtitleLoading] = useState(false);
   const [subtitleError, setSubtitleError] = useState('');
   const subtitleRequest = useRef(0);
@@ -110,14 +155,15 @@ export function CinemaPlayer({
   }, [settingsOpen]);
 
   async function loadSubtitle(file: File) {
+    if (subtitleLoading || subtitleTracks.length >= maxSubtitleTracks) return;
     const request = ++subtitleRequest.current;
     setSubtitleLoading(true);
     setSubtitleError('');
     try {
       const track = await readSubtitles(file);
       if (request !== subtitleRequest.current) return;
-      setSubtitleTrack(track);
-      setSubtitleDelay(0);
+      setSubtitleTracks((previous) => [...previous, { ...track, id: request, delay: 0 }]);
+      setSelectedSubtitle(request);
       setSubtitlesEnabled(true);
     } catch (error) {
       if (request === subtitleRequest.current)
@@ -127,12 +173,24 @@ export function CinemaPlayer({
     }
   }
   function removeSubtitle() {
-    subtitleRequest.current++;
-    setSubtitleTrack(null);
-    setSubtitleLoading(false);
+    if (subtitleLoading) return;
+    const remaining = subtitleTracks.filter((track) => track.id !== selectedSubtitle);
+    setSubtitleTracks(remaining);
+    setSelectedSubtitle(remaining[0]?.id ?? null);
     setSubtitleError('');
-    setSubtitlesEnabled(false);
-    setSubtitleDelay(0);
+    if (!remaining.length) setSubtitlesEnabled(false);
+  }
+  function setSubtitleDelay(delay: number) {
+    setSubtitleTracks((previous) =>
+      previous.map((track) =>
+        track.id === selectedSubtitle ? { ...track, delay: boundedSubtitleDelay(delay) } : track,
+      ),
+    );
+  }
+  function openSettings() {
+    setBookmark(readBookmark(src));
+    setBookmarkError('');
+    setSettingsOpen(true);
   }
   function closeSettings() {
     setSettingsOpen(false);
@@ -140,7 +198,7 @@ export function CinemaPlayer({
   }
   function toggleSubtitles() {
     if (subtitleTrack) setSubtitlesEnabled(!subtitlesEnabled);
-    else setSettingsOpen(true);
+    else openSettings();
     reveal();
   }
 
@@ -161,6 +219,76 @@ export function CinemaPlayer({
     const canvas = ambientCanvas.current;
     if (ambient && element && canvas) return startAmbientLighting(element, canvas);
   }, [ambient, src, video]);
+
+  useEffect(() => {
+    const element = video.current;
+    if (!element) return;
+    const refresh = () => setAudioOptions(audioTrackOptions(nativeAudioTracks(element)));
+    let detachTracks = observeNativeAudioTracks(nativeAudioTracks(element), refresh);
+    const bindTracks = () => {
+      detachTracks();
+      detachTracks = observeNativeAudioTracks(nativeAudioTracks(element), refresh);
+      refresh();
+      setPipSupported(canPictureInPicture(element));
+    };
+    const updatePip = () => setPipActive(document.pictureInPictureElement === element);
+    element.addEventListener('loadedmetadata', bindTracks);
+    element.addEventListener('emptied', bindTracks);
+    element.addEventListener('enterpictureinpicture', updatePip);
+    element.addEventListener('leavepictureinpicture', updatePip);
+    return () => {
+      detachTracks();
+      element.removeEventListener('loadedmetadata', bindTracks);
+      element.removeEventListener('emptied', bindTracks);
+      element.removeEventListener('enterpictureinpicture', updatePip);
+      element.removeEventListener('leavepictureinpicture', updatePip);
+    };
+  }, [src, video]);
+
+  function changeAudioTrack(index: number) {
+    const element = video.current;
+    if (!element) return;
+    setAudioError('');
+    try {
+      if (!selectAudioTrack(nativeAudioTracks(element), index))
+        throw new Error('This audio track is no longer available.');
+      setAudioOptions(audioTrackOptions(nativeAudioTracks(element)));
+    } catch (error) {
+      setAudioOptions(audioTrackOptions(nativeAudioTracks(element)));
+      setAudioError(error instanceof Error ? error.message : 'Could not change the audio track.');
+    }
+  }
+
+  async function togglePictureInPicture() {
+    const element = video.current;
+    if (!element || pipPending.current || !canPictureInPicture(element)) return;
+    pipPending.current = true;
+    try {
+      if (document.pictureInPictureElement === element) await document.exitPictureInPicture();
+      else await element.requestPictureInPicture();
+    } catch {
+      onError('Picture-in-Picture could not be opened or closed in this browser.');
+    } finally {
+      pipPending.current = false;
+    }
+  }
+
+  function rememberPosition() {
+    const element = video.current;
+    if (!element || !duration) return;
+    if (saveBookmark(src, element.currentTime)) {
+      setBookmark(element.currentTime);
+      setBookmarkError('');
+    } else {
+      setBookmarkError('The browser could not save this position.');
+    }
+  }
+
+  function seekToBookmark() {
+    if (disabled || !duration || bookmark === null) return;
+    onControl(playing, Math.max(0, Math.min(duration, bookmark)));
+    closeSettings();
+  }
 
   // The range request can fail independently of the room event stream.
   useEffect(() => {
@@ -230,14 +358,17 @@ export function CinemaPlayer({
     if (event.target !== event.currentTarget && !(event.target instanceof HTMLVideoElement)) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const key = event.key.toLowerCase();
-    if (![' ', 'k', 'arrowleft', 'arrowright', 'm', 'f', 'c'].includes(key)) return;
+    if (!playerShortcuts.has(key) && !/^[0-9]$/.test(key)) return;
     event.preventDefault();
     if (key === ' ' || key === 'k') toggle();
-    else if (key === 'arrowleft') jump(-skip);
-    else if (key === 'arrowright') jump(skip);
+    else if (key === 'arrowleft' || key === 'j') jump(-skip);
+    else if (key === 'arrowright' || key === 'l') jump(skip);
+    else if (key === 'arrowup') onVolume(volumeStep(muted ? 0 : volume, 1), false);
+    else if (key === 'arrowdown') onVolume(volumeStep(muted ? 0 : volume, -1), false);
     else if (key === 'm') onVolume(volume || 1, !(muted || volume === 0));
     else if (key === 'f') void toggleFullscreen();
     else if (key === 'c') toggleSubtitles();
+    else if (!disabled && duration > 0) onControl(playing, (Number(key) / 10) * duration);
     reveal();
   }
   const shown = seek ?? position;
@@ -265,6 +396,7 @@ export function CinemaPlayer({
         <video
           ref={video}
           src={src}
+          data-fit={videoFit}
           playsInline
           preload={playing ? 'auto' : 'metadata'}
           onLoadedMetadata={() => {
@@ -272,6 +404,8 @@ export function CinemaPlayer({
             if (!element) return;
 
             setNetworkError(false);
+            setAudioOptions(audioTrackOptions(nativeAudioTracks(element)));
+            setPipSupported(canPictureInPicture(element));
             applyVideoAudioSettings(element, volume, muted);
 
             updateTime();
@@ -340,7 +474,11 @@ export function CinemaPlayer({
         )}
         <div className={styles.controlDock}>
           {caption && !settingsOpen && (
-            <div className={styles.captions} data-size={subtitleSize}>
+            <div
+              className={styles.captions}
+              data-size={subtitleSize}
+              data-background={captionBackground}
+            >
               <span dir="auto">{caption}</span>
             </div>
           )}
@@ -421,9 +559,18 @@ export function CinemaPlayer({
               >
                 <LuSkipForward aria-hidden="true" />
               </button>
-              <span className={styles.time}>
-                {clock(shown)} <span>/ {clock(duration)}</span>
-              </span>
+              <button
+                type="button"
+                className={styles.timeDisplay}
+                aria-label={remainingTime ? 'Show elapsed time' : 'Show remaining time'}
+                title="Toggle elapsed or remaining time"
+                onClick={() => setRemainingTime(!remainingTime)}
+              >
+                <span className={styles.time}>
+                  {remainingTime ? `−${clock(Math.max(0, duration - shown))}` : clock(shown)}{' '}
+                  <span>/ {clock(duration)}</span>
+                </span>
+              </button>
               <div className={styles.spacer} />
               <button
                 type="button"
@@ -463,7 +610,7 @@ export function CinemaPlayer({
                 aria-expanded={settingsOpen}
                 aria-controls={settingsOpen ? settingsId : undefined}
                 title="Player settings"
-                onClick={() => setSettingsOpen(true)}
+                onClick={openSettings}
               >
                 <LuSettings aria-hidden="true" />
               </button>
@@ -476,6 +623,18 @@ export function CinemaPlayer({
               >
                 <LuSparkles aria-hidden="true" />
               </button>
+              {pipSupported && (
+                <button
+                  type="button"
+                  aria-label={pipActive ? 'Exit Picture-in-Picture' : 'Picture-in-Picture'}
+                  aria-pressed={pipActive}
+                  title="Picture-in-Picture (native video only)"
+                  disabled={!duration}
+                  onClick={() => void togglePictureInPicture()}
+                >
+                  <span className={styles.pipLabel}>PiP</span>
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
@@ -493,10 +652,26 @@ export function CinemaPlayer({
           <PlayerSettings
             id={settingsId}
             name={subtitleTrack?.name}
+            subtitleTracks={subtitleTracks}
+            selectedSubtitle={selectedSubtitle}
+            onSelectSubtitle={setSelectedSubtitle}
             enabled={subtitlesEnabled}
             delay={subtitleDelay}
             size={subtitleSize}
             skip={skip}
+            videoFit={videoFit}
+            captionBackground={captionBackground}
+            audioOptions={audioOptions}
+            audioError={audioError}
+            bookmark={bookmark}
+            bookmarkError={bookmarkError}
+            canBookmark={duration > 0}
+            canSeekBookmark={!disabled && duration > 0}
+            onVideoFit={setVideoFit}
+            onCaptionBackground={setCaptionBackground}
+            onAudioTrack={changeAudioTrack}
+            onSaveBookmark={rememberPosition}
+            onSeekBookmark={seekToBookmark}
             loading={subtitleLoading}
             error={subtitleError}
             onClose={closeSettings}

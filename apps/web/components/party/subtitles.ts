@@ -1,6 +1,12 @@
 export type SubtitleCue = { start: number; end: number; text: string };
 export type SubtitleTrack = { name: string; cues: SubtitleCue[] };
 export const maxSubtitleBytes = 2 * 1024 * 1024;
+export const maxSubtitleTracks = 4;
+export type LocalSubtitleTrack = SubtitleTrack & { id: number; delay: number };
+
+export function boundedSubtitleDelay(value: number) {
+  return Number.isFinite(value) ? Math.min(30, Math.max(-30, Math.round(value * 10) / 10)) : 0;
+}
 
 function timestamp(value: string) {
   const match = /^(?:(\d{1,4}):)?([0-5]\d):([0-5]\d)[.,](\d{3})$/.exec(value);

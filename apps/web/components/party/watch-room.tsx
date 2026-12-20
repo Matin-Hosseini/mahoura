@@ -835,7 +835,7 @@ export function WatchRoom({ id }: { id: string }) {
         <section ref={playerSection} className={styles.cinema} aria-label="Cinema screen">
           {ready ? (
             <CinemaPlayer
-              key={snapshot.video?.version}
+              key={`${id}:${snapshot.video?.version}`}
               video={video}
               src={`${path}/video?v=${snapshot.video?.version ?? 0}`}
               title={snapshot.video?.name ?? 'Film'}
@@ -1123,7 +1123,7 @@ export function WatchRoom({ id }: { id: string }) {
             )}
           </section>
           <RoomModeration
-            key={`${id}:${snapshot.participantId}`}
+            key={`moderation:${id}:${snapshot.participantId}`}
             path={path}
             snapshot={snapshot}
             connected={connected}
@@ -1131,7 +1131,7 @@ export function WatchRoom({ id }: { id: string }) {
           />
           {snapshot.permissions.groupCall ? (
             <CallPanel
-              key={`${id}:${snapshot.participantId}`}
+              key={`call:${id}:${snapshot.participantId}`}
               path={path}
               name={
                 snapshot.participants.find(
