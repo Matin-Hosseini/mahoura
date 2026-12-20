@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 for (const [environment, port] of [
@@ -15,6 +15,8 @@ for (const [environment, port] of [
     `${prefix}_POSTGRES_ADMIN_PASSWORD=${password()}`,
     `${prefix}_POSTGRES_APP_PASSWORD=${password()}`,
     `${prefix}_REDIS_PASSWORD=${password()}`,
+    `${prefix}_MINIO_ROOT_PASSWORD=${password()}`,
+    `${prefix}_MINIO_APP_PASSWORD=${password()}`,
     `${prefix}_CORS_ORIGINS=http://localhost:${port},http://127.0.0.1:${port}`,
     '',
   ].join('\n');
@@ -24,6 +26,19 @@ for (const [environment, port] of [
     console.log(`Created ${filename} with unique credentials.`);
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
-    console.log(`Kept existing ${filename}; credentials were not rotated.`);
+    const existing = readFileSync(path, 'utf8');
+    const missing = ['MINIO_ROOT_PASSWORD', 'MINIO_APP_PASSWORD']
+      .map((key) => `${prefix}_${key}`)
+      .filter((key) => !existing.split(/\r?\n/).some((line) => line.startsWith(`${key}=`)));
+    if (missing.length) {
+      appendFileSync(path, `\n${missing.map((key) => `${key}=${password()}`).join('\n')}\n`, {
+        mode: 0o600,
+      });
+      console.log(
+        `Extended ${filename} with object storage credentials; existing values preserved.`,
+      );
+    } else {
+      console.log(`Kept existing ${filename}; credentials were not rotated.`);
+    }
   }
 }

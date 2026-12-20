@@ -11,7 +11,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { Pool, type PoolClient } from 'pg';
@@ -20,6 +20,7 @@ import { bufferTransition, waitingParticipants } from './party.buffering';
 import { PARTY_SCHEMA } from './party.schema';
 import { startMkvConversion } from './party.media';
 import { hlsAsset, startHlsPreparation, type HlsStatus } from './party.hls';
+import { PartyObjectStorage } from './party.storage';
 import { PartyTyping } from './party.typing';
 import { PartySfuService } from './party.sfu';
 import {
@@ -143,6 +144,7 @@ export class PartyService implements OnModuleDestroy {
   private readonly pool?: Pool;
   private schema?: Promise<void>;
   private readonly directory = resolve(process.env.PARTY_MEDIA_DIR ?? '.party-media');
+  private readonly objects = new PartyObjectStorage(this.directory);
   private readonly signals = new EventEmitter();
   private readonly instanceId = randomUUID();
   private readonly redisPublisher?: Redis;
@@ -353,6 +355,57 @@ export class PartyService implements OnModuleDestroy {
       : this.mediaPath(room.id, room.video_version);
   }
 
+  private async queueObjectDelete(client: PoolClient, path: string, prefix = false) {
+    if (!this.objects.enabled) return;
+    const key = this.objects.key(path) + (prefix ? '/' : '');
+    await client.query(
+      'INSERT INTO party_object_deletions(object_key,is_prefix) VALUES($1,$2) ON CONFLICT DO NOTHING',
+      [key, prefix],
+    );
+  }
+
+  private async queueMediaDelete(
+    client: PoolClient,
+    id: string,
+    version: number,
+    mediaId: string | null,
+  ) {
+    await this.queueObjectDelete(
+      client,
+      mediaId ? this.mediaPath(mediaId, 0) : this.mediaPath(id, version),
+    );
+    await this.queueObjectDelete(client, this.convertedPath(id, version));
+    await this.queueObjectDelete(client, this.hlsPath(id, version), true);
+  }
+
+  private async drainObjectDeletes() {
+    if (!this.objects.enabled) return;
+    try {
+      for (let index = 0; index < 30; index++) {
+        const deleted = await this.transaction(async (client) => {
+          const { rows } = await client.query<{ object_key: string; is_prefix: boolean }>(
+            'SELECT object_key,is_prefix FROM party_object_deletions ORDER BY queued_at LIMIT 1 FOR UPDATE SKIP LOCKED',
+          );
+          const item = rows[0];
+          if (!item) return false;
+          await this.objects.remove(item.object_key, item.is_prefix);
+          await client.query('DELETE FROM party_object_deletions WHERE object_key=$1', [
+            item.object_key,
+          ]);
+          return true;
+        });
+        if (!deleted) break;
+      }
+    } catch {
+      this.logger.warn('Object storage cleanup will be retried');
+    }
+  }
+
+  private async clearUploadStaging(path: string | undefined) {
+    if (!this.objects.enabled || !path) return;
+    await rm(path, { force: true }).catch(() => this.logger.warn('Upload staging cleanup failed'));
+  }
+
   private async removeMedia(id: string, version: number, mediaId: string | null = null) {
     await Promise.all([
       rm(mediaId ? this.mediaPath(mediaId, 0) : this.mediaPath(id, version), { force: true }),
@@ -406,16 +459,19 @@ export class PartyService implements OnModuleDestroy {
         const output = this.hlsPath(id, version);
         const staging = `${output}.partial`;
         this.notify(id);
+        let localInput: Awaited<ReturnType<PartyObjectStorage['encoderInput']>> | undefined;
         try {
           await rm(output, { recursive: true, force: true });
           const input =
             candidate.video_type === MKV
               ? this.convertedPath(id, version)
               : this.activePath(candidate);
+          localInput = await this.objects.encoderInput(input);
+          if (stopped) return;
           preparation = startHlsPreparation(
             this.directory,
             staging,
-            input,
+            localInput.path,
             candidate.video_type === 'video/webm' ? 'matroska' : 'mov',
           );
           if (stopped) preparation.stop();
@@ -429,7 +485,21 @@ export class PartyService implements OnModuleDestroy {
             const current = rows[0];
             if (!current || current.video_version !== version || current.hls_version !== version)
               return;
-            if (success) await rename(staging, output);
+            if (success) {
+              if (this.objects.enabled) {
+                await this.objects.remove(this.objects.key(output) + '/', true);
+                for (const asset of await readdir(staging)) {
+                  const type = hlsAsset(asset);
+                  if (type)
+                    await this.objects.publish(
+                      resolve(output, asset),
+                      type,
+                      resolve(staging, asset),
+                    );
+                }
+              }
+              await rename(staging, output);
+            }
             await client.query(
               'UPDATE party_rooms SET hls_status=$2, revision=revision+1 WHERE id=$1',
               [id, success ? 'ready' : 'failed'],
@@ -449,6 +519,7 @@ export class PartyService implements OnModuleDestroy {
           this.notify(id);
           throw error;
         } finally {
+          await localInput?.release();
           await rm(staging, { recursive: true, force: true });
         }
       } finally {
@@ -497,14 +568,14 @@ export class PartyService implements OnModuleDestroy {
 
   async hlsMedia(id: string, secret: unknown, version: number, asset: string) {
     await this.ready();
-    return this.readOnlyTransaction(async (client) => {
-      const room = await this.room(client, id);
+    return this.transaction(async (client) => {
+      const room = await this.room(client, id, this.objects.enabled);
       await this.member(client, room, secret);
       this.checkVersion(room, version);
       const type = hlsAsset(asset);
       if (!type || room.hls_version !== version || room.hls_status !== 'ready')
         throw new NotFoundException('Adaptive video is not ready.');
-      return { path: resolve(this.hlsPath(id, version), asset), type };
+      return this.objects.asset(resolve(this.hlsPath(id, version), asset), type);
     });
   }
 
@@ -513,6 +584,7 @@ export class PartyService implements OnModuleDestroy {
     let version = 0;
     let output = '';
     let job: ReturnType<typeof startMkvConversion> | undefined;
+    let input: Awaited<ReturnType<PartyObjectStorage['encoderInput']>> | undefined;
     const finished = this.transaction(async (client) => {
       const { rows } = await client.query<Room>(
         'SELECT * FROM party_rooms WHERE id=$1 AND expires_at > clock_timestamp() FOR UPDATE',
@@ -529,7 +601,9 @@ export class PartyService implements OnModuleDestroy {
         return;
       version = room.video_version;
       output = this.convertedPath(id, version);
-      job = startMkvConversion(this.activePath(room), output);
+      input = await this.objects.encoderInput(this.activePath(room));
+      if (this.closing) return;
+      job = startMkvConversion(input.path, output);
       // Attach rejection handling immediately, including while COMMIT is in flight.
       void job.result.catch(() => false);
     })
@@ -543,7 +617,8 @@ export class PartyService implements OnModuleDestroy {
             [id],
           );
           if (!rows[0] || rows[0].video_version !== version) return;
-          if (!success) await rm(output, { force: true });
+          if (success) await this.objects.publish(output, 'video/mp4');
+          else await rm(output, { force: true });
           await client.query(
             'UPDATE party_rooms SET video_conversion=$2, revision=revision+1 WHERE id=$1',
             [id, success ? 'ready' : 'failed'],
@@ -556,8 +631,12 @@ export class PartyService implements OnModuleDestroy {
         await job?.stop();
         this.logger.warn(`Could not save conversion result for room ${id}`);
       })
-      .finally(() => {
-        this.conversion = undefined;
+      .finally(async () => {
+        try {
+          await input?.release().catch(() => this.logger.warn('Encoder staging cleanup failed'));
+        } finally {
+          this.conversion = undefined;
+        }
       });
     this.conversion = { id, stop: () => job?.stop() ?? Promise.resolve(true), finished };
   }
@@ -932,7 +1011,7 @@ export class PartyService implements OnModuleDestroy {
     if (!bytes.length || bytes.length > CHUNK_BYTES)
       throw new BadRequestException('Invalid chunk length.');
     await this.ready();
-    const uploaded = await this.transaction(async (client) => {
+    const result = await this.transaction(async (client) => {
       const room = await this.room(client, id, true);
       this.requireManager(await this.member(client, room, secret));
       const { rows } = await client.query<QueueFilm>(
@@ -944,14 +1023,18 @@ export class PartyService implements OnModuleDestroy {
       const current = Number(film.uploaded);
       if (offset !== current || current + bytes.length > Number(film.size))
         throw new ConflictException('Upload offset changed. Select the same file to resume.');
-      await this.writeChunk(this.mediaPath(filmId, 0), film.type, current, bytes);
+      const path = this.mediaPath(filmId, 0);
+      await this.writeChunk(path, film.type, current, bytes);
       const next = current + bytes.length;
+      const complete = next === Number(film.size);
+      if (complete) await this.objects.publish(path, film.type);
       await client.query('UPDATE party_queue SET uploaded=$2 WHERE id=$1', [filmId, next]);
       await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
-      return next;
+      return { uploaded: next, path: complete ? path : undefined };
     });
+    await this.clearUploadStaging(result.path);
     this.notify(id);
-    return { uploaded };
+    return { uploaded: result.uploaded };
   }
 
   async removeQueued(id: string, secret: unknown, filmId: string) {
@@ -966,6 +1049,7 @@ export class PartyService implements OnModuleDestroy {
         filmId,
       ]);
       if (!result.rowCount) throw new NotFoundException('Film not found.');
+      await this.queueObjectDelete(client, this.mediaPath(filmId, 0));
       await rm(this.mediaPath(filmId, 0), { force: true });
       await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
     });
@@ -1035,6 +1119,8 @@ export class PartyService implements OnModuleDestroy {
         [id, film.id, film.name, film.type, film.fingerprint, film.size],
       );
       await client.query('DELETE FROM party_queue WHERE id=$1', [film.id]);
+      if (room.video_name)
+        await this.queueMediaDelete(client, id, room.video_version, room.active_media_id);
       return room;
     });
     if (previous.video_name)
@@ -1080,6 +1166,8 @@ export class PartyService implements OnModuleDestroy {
          WHERE id=$1`,
         [id, name, size, type, fingerprint],
       );
+      if (room.video_name)
+        await this.queueMediaDelete(client, id, room.video_version, room.active_media_id);
       return room.video_name ? room : undefined;
     });
     if (previous) await this.removeMedia(id, previous.video_version, previous.active_media_id);
@@ -1103,17 +1191,22 @@ export class PartyService implements OnModuleDestroy {
         current + bytes.length > Number(room.video_size)
       )
         throw new ConflictException('Upload offset changed. Refresh and retry the same file.');
-      await this.writeChunk(this.activePath(room), room.video_type, current, bytes);
+      const path = this.activePath(room);
+      await this.writeChunk(path, room.video_type, current, bytes);
       const next = current + bytes.length;
+      const complete = next === Number(room.video_size);
+      if (complete) await this.objects.publish(path, room.video_type ?? 'application/octet-stream');
       await client.query('UPDATE party_rooms SET uploaded=$2, revision=revision+1 WHERE id=$1', [
         id,
         next,
       ]);
       return {
         uploaded: next,
-        convert: room.video_type === MKV && next === Number(room.video_size),
+        path: complete ? path : undefined,
+        convert: room.video_type === MKV && complete,
       };
     });
+    await this.clearUploadStaging(result.path);
     if (result.convert) this.prepareMkv(id);
     this.notify(id);
     return { uploaded: result.uploaded };
@@ -1122,13 +1215,13 @@ export class PartyService implements OnModuleDestroy {
   async media(id: string, secret: unknown, version: number) {
     await this.ready();
     return this.transaction(async (client) => {
-      const room = await this.room(client, id);
+      const room = await this.room(client, id, this.objects.enabled);
       await this.member(client, room, secret);
       this.checkVersion(room, version);
       if (!room.video_type || !videoReady(room)) throw new NotFoundException('Video is not ready.');
       return room.video_type === MKV
-        ? { path: this.convertedPath(id, room.video_version), type: 'video/mp4' }
-        : { path: this.activePath(room), type: room.video_type };
+        ? this.objects.asset(this.convertedPath(id, room.video_version), 'video/mp4')
+        : this.objects.asset(this.activePath(room), room.video_type);
     });
   }
 
@@ -1621,12 +1714,17 @@ export class PartyService implements OnModuleDestroy {
           'SELECT id FROM party_queue WHERE room_id=$1',
           [id],
         );
-        for (const film of queue.rows) await rm(this.mediaPath(film.id, 0), { force: true });
+        for (const film of queue.rows) {
+          await this.queueObjectDelete(client, this.mediaPath(film.id, 0));
+          await rm(this.mediaPath(film.id, 0), { force: true });
+        }
+        await this.queueMediaDelete(client, id, video_version, active_media_id);
         await this.removeMedia(id, video_version, active_media_id);
         await client.query('DELETE FROM party_rooms WHERE id=$1', [id]);
         this.notify(id);
       }
     });
+    await this.drainObjectDeletes();
   }
 
   async close(id: string, secret: unknown) {
@@ -1659,6 +1757,7 @@ export class PartyService implements OnModuleDestroy {
     this.signals.emit('shutdown');
     this.signals.removeAllListeners();
     await this.pool?.end();
+    this.objects.destroy();
     await Promise.all(
       [this.redisPublisher, this.redisSubscriber].filter(Boolean).map(async (client) => {
         try {
