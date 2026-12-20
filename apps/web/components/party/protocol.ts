@@ -62,6 +62,7 @@ export type Snapshot = {
     ready: boolean;
     processing: boolean;
     failed: boolean;
+    hlsStatus?: 'idle' | 'queued' | 'processing' | 'ready' | 'failed';
   } | null;
   queue: { id: string; name: string; type: string; size: number; uploaded: number }[];
   playback: {

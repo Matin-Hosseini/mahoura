@@ -903,7 +903,7 @@ try {
   console.log(
     `${mode}: multi-participant rooms, capacity, reusable and revocable invites, RBAC, participant removal/leave, ${mediaStatus}, versioned media access, upload/resume, sequential films, persistent playlist, reorder/remove, byte ranges, optimistic playback conflicts, shared SSE playback, typing, chat attribution, reactions and cleanup OK.`,
   );
-  if (process.argv.includes('--mkv')) {
+  if (process.argv.includes('--mkv') || process.argv.includes('--hls')) {
     const mkv = Buffer.from(
       await readFile(new URL('../apps/web/e2e/fixtures/sample.mkv.b64', import.meta.url), 'utf8'),
       'base64',
@@ -978,6 +978,50 @@ try {
         });
         assert.match(response.headers.get('content-type'), /video\/mp4/);
         assert.equal(await response.text(), 'ftyp');
+        if (process.argv.includes('--hls')) {
+          const version = state.video.version;
+          const preparation = { method: 'POST', json: { version } };
+          await call(`${room}/hls`, { ...preparation, status: 401 });
+          const joined = await call(`${room}/join`, {
+            method: 'POST',
+            json: { invite: state.invite, name: 'HLS Smoke Guest' },
+          });
+          const viewer = cookie(joined);
+          await call(`${room}/hls`, { ...preparation, cookie: viewer, status: 403 });
+          const before = (await json(room, { cookie: host })).playback.revision;
+          await json(`${room}/hls`, { ...preparation, cookie: host });
+          let adaptive;
+          const hlsDeadline = Date.now() + 120_000;
+          do {
+            adaptive = await json(room, { cookie: viewer });
+            if (['ready', 'failed'].includes(adaptive.video.hlsStatus)) break;
+            await sleep(250);
+          } while (Date.now() < hlsDeadline);
+          assert.equal(adaptive.video.hlsStatus, 'ready', 'HLS readiness');
+          assert.equal(adaptive.playback.revision, before, 'HLS preserves playback revision');
+          const assetPath = `${room}/hls/${version}`;
+          await call(`${assetPath}/master.m3u8`, { status: 401 });
+          const master = await call(`${assetPath}/master.m3u8`, { cookie: viewer });
+          assert.match(master.headers.get('content-type'), /application\/vnd\.apple\.mpegurl/);
+          const manifest = await master.text();
+          assert.match(manifest, /low\.m3u8/);
+          assert.match(manifest, /high\.m3u8/);
+          for (const quality of ['low', 'high']) {
+            const playlist = await (
+              await call(`${assetPath}/${quality}.m3u8`, { cookie: viewer })
+            ).text();
+            assert.match(playlist, /#EXT-X-ENDLIST/);
+            const segment = playlist.split('\n').find((line) => line.endsWith('.ts'));
+            assert(segment);
+            await call(`${assetPath}/${segment}`, { status: 401 });
+            const bytes = await call(`${assetPath}/${segment}`, { cookie: viewer });
+            assert.match(bytes.headers.get('content-type'), /video\/mp2t/);
+            assert((await bytes.arrayBuffer()).byteLength > 0);
+          }
+          console.log(
+            `${mode}: HLS readiness, authorization, renditions and playback revision OK.`,
+          );
+        }
       } else {
         await call(`${room}/video?v=${state.video.version}`, { cookie: host, status: 404 });
       }
@@ -996,6 +1040,10 @@ try {
         json: metadata,
       });
       assert.equal(replacement.video.version, state.video.version + 1);
+      if (valid && process.argv.includes('--hls')) {
+        await call(`${room}/hls/${state.video.version}/master.m3u8`, { cookie: host, status: 409 });
+        assert.equal(replacement.video.hlsStatus, 'idle');
+      }
       await json(`${room}/video?offset=0&v=${replacement.video.version}`, {
         method: 'PUT',
         cookie: host,

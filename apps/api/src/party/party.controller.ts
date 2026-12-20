@@ -209,6 +209,45 @@ export class PartyController {
     return this.party.upload(id, credential(req, id), Number(offset), bytes, currentVersion);
   }
 
+  @Post(':id/hls')
+  @Header('Cache-Control', 'no-store')
+  @HttpCode(200)
+  requestHls(@Param('id') id: string, @Req() req: Request, @Body() body: Record<string, unknown>) {
+    return this.party.requestHls(id, credential(req, id), body ?? {});
+  }
+
+  @Get(':id/hls/:version/:asset')
+  async hls(
+    @Param('id') id: string,
+    @Param('version') version: string,
+    @Param('asset') asset: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const media = await this.party.hlsMedia(
+      id,
+      credential(req, id),
+      requiredVideoVersion(version),
+      asset,
+    );
+    res.set({
+      'Content-Type': media.type,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, no-store',
+    });
+    res.sendFile(
+      media.path,
+      { cacheControl: false, lastModified: false, acceptRanges: true },
+      (error) => {
+        if (!error) return;
+        if (!res.headersSent) {
+          const status = 'status' in error && typeof error.status === 'number' ? error.status : 404;
+          res.status(status >= 400 && status <= 599 ? status : 404).end();
+        } else if (!res.destroyed) res.destroy();
+      },
+    );
+  }
+
   @Get(':id/video')
   async video(
     @Param('id') id: string,

@@ -114,6 +114,13 @@ For Git Flow, Conventional Commits, test strategy, CI details and snapshot secur
 
 MaHoura supports private watch rooms with up to 8 participants, owner/moderator/participant roles, revocable usage-limited invitations, participant management, and Redis-backed cross-instance SSE notifications. Audio, video and screen sharing use a LiveKit SFU; the application API issues short-lived room-scoped credentials and retains authority over room membership. See [Phase 2 — Multi-participant rooms](docs/phase-2-multi-participant.md) and [Phase 3 — SFU group media](docs/phase-3-group-media.md).
 
+## Adaptive video streaming
+
+Owners and moderators can prepare two adaptive HLS renditions of a ready film. Each viewer
+can select adaptive playback or the original file independently. See
+[Phase 8.1 — Adaptive video streaming](docs/phase-8-1-adaptive-streaming.md) for limits,
+browser behavior and verification.
+
 ## Playback recovery
 
 Viewers can wait together for up to ten seconds during buffering. After a network interruption, the affected player follows the latest room state automatically. See [Phase 4 — Group playback](docs/phase-4-playback-sync.md) for the protocol, limits and verification steps.

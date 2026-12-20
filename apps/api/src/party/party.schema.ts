@@ -30,6 +30,8 @@ ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS room_locked boolean NOT NULL DE
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS buffering_ids uuid[] NOT NULL DEFAULT '{}';
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS buffer_again_at timestamptz;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_conversion text;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS hls_status text;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS hls_version integer;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_version integer NOT NULL DEFAULT 0;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_completed boolean NOT NULL DEFAULT false;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS active_media_id uuid;
