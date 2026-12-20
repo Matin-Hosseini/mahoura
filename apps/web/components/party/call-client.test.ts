@@ -50,6 +50,7 @@ vi.mock('livekit-client', () => ({
     LocalTrackPublished: 'localTrackPublished',
     LocalTrackUnpublished: 'localTrackUnpublished',
     ActiveSpeakersChanged: 'activeSpeakersChanged',
+    ConnectionQualityChanged: 'connectionQualityChanged',
     MediaDevicesChanged: 'mediaDevicesChanged',
     AudioPlaybackStatusChanged: 'audioPlaybackChanged',
     Reconnecting: 'reconnecting',
@@ -343,6 +344,82 @@ describe('lounge device selection', () => {
     expect(view().devices.selected.audioinput).toBe('default');
     expect(view().devices.pending).toBeNull();
     expect(view().mic).toBe(false);
+    client.stop();
+  });
+});
+
+describe('lounge participant audio', () => {
+  function audioSetup() {
+    const alice = { identity: 'alice', setVolume: vi.fn() };
+    const bob = { identity: 'bob', setVolume: vi.fn() };
+    mocks.room.remoteParticipants.set(alice.identity, alice);
+    mocks.room.remoteParticipants.set(bob.identity, bob);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          provider: 'livekit',
+          url: 'ws://localhost:7880',
+          token: 'x'.repeat(48),
+        }),
+      ),
+    );
+    let view = emptyCall;
+    const client = new CallClient('/api/party/rooms/room-id', (next: CallView) => {
+      view = next;
+    });
+    return { client, alice, bob, view: () => view };
+  }
+
+  it('changes only the selected voice and restores its volume on local unmute', async () => {
+    const { client, alice, bob, view } = audioSetup();
+    await client.start();
+    client.setParticipantAudio('alice', { volume: 35, muted: false });
+    expect(alice.setVolume).toHaveBeenLastCalledWith(0.35);
+    client.setParticipantAudio('alice', { volume: 35, muted: true });
+    expect(alice.setVolume).toHaveBeenLastCalledWith(0);
+    expect(view().participantAudio.get('alice')).toEqual({ volume: 35, muted: true });
+    client.setParticipantAudio('alice', { volume: 35, muted: false });
+    expect(alice.setVolume).toHaveBeenLastCalledWith(0.35);
+    client.setParticipantAudio('missing', { volume: 10, muted: true });
+    expect(view().participantAudio.has('missing')).toBe(false);
+    expect(bob.setVolume).not.toHaveBeenCalled();
+    expect(mocks.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+    client.stop();
+  });
+
+  it('restores preferences to replacement participants after media reconnection', async () => {
+    const { client, view } = audioSetup();
+    await client.start();
+    client.setParticipantAudio('alice', { volume: 45, muted: true });
+    mocks.handlers.get('reconnecting')?.();
+    client.setParticipantAudio('alice', { volume: 100, muted: false });
+    const replacement = { identity: 'alice', setVolume: vi.fn() };
+    mocks.room.remoteParticipants.set('alice', replacement);
+    mocks.handlers.get('reconnected')?.();
+    expect(replacement.setVolume).toHaveBeenCalledWith(0);
+    expect(view().participantAudio.get('alice')).toEqual({ volume: 45, muted: true });
+
+    client.stop();
+    expect(view().participantAudio.size).toBe(0);
+    await client.start();
+    expect(view().participantAudio.size).toBe(0);
+    client.stop();
+  });
+
+  it('does not commit a failed audio change and publishes quality updates', async () => {
+    const { client, alice, view } = audioSetup();
+    await client.start();
+    client.setParticipantAudio('alice', { volume: 50, muted: false });
+    alice.setVolume.mockImplementationOnce(() => {
+      throw new Error('Audio playback unavailable');
+    });
+    client.setParticipantAudio('alice', { volume: 10, muted: true });
+    expect(view().participantAudio.get('alice')).toEqual({ volume: 50, muted: false });
+    expect(view().participantAudioError).toContain('Could not change participant audio');
+    const before = view();
+    mocks.handlers.get('connectionQualityChanged')?.();
+    expect(view()).not.toBe(before);
     client.stop();
   });
 });

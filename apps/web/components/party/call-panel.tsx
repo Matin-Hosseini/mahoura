@@ -15,6 +15,7 @@ import { Track, type Participant, type TrackPublication } from 'livekit-client';
 import { RippleButton } from '../ui/ripple-button';
 import { CallClient, emptyCall, type CallKind, type CallView } from './call-client';
 import { CallDeviceSettings } from './call-device-settings';
+import { CallParticipantControls } from './call-participant-controls';
 import styles from './call-panel.module.css';
 
 type Props = {
@@ -289,6 +290,20 @@ export function CallPanel({ path, name, connected, maxParticipants }: Props) {
           disabled={!canControl}
           onSelect={(kind, id) => void client.current?.selectDevice(kind, id)}
           onRefresh={() => void client.current?.refreshDevices()}
+        />
+      )}
+
+      {(view.status === 'connected' || view.status === 'reconnecting') && (
+        <CallParticipantControls
+          participants={view.participants}
+          preferences={view.participantAudio}
+          fallbackName={name}
+          disabled={view.status !== 'connected'}
+          reconnecting={view.status === 'reconnecting'}
+          error={view.participantAudioError}
+          onChange={(identity, preference) =>
+            client.current?.setParticipantAudio(identity, preference)
+          }
         />
       )}
 

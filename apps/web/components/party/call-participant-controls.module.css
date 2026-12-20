@@ -1,0 +1,120 @@
+.panel {
+  min-width: 0;
+  border: 1px solid var(--brand-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--brand-raised) 55%, transparent);
+}
+.panel summary {
+  padding: 10px;
+  color: var(--brand-text);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.body {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 10px 10px;
+}
+.body p {
+  margin: 0;
+  color: var(--brand-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.list {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.item {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--brand-border);
+  border-radius: 8px;
+}
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--brand-text);
+  font-size: 12px;
+}
+.header strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.quality {
+  color: var(--brand-muted);
+  font-size: 11px;
+}
+.quality[data-quality='excellent'],
+.quality[data-quality='good'] {
+  color: var(--brand-success);
+}
+.quality[data-quality='poor'],
+.quality[data-quality='lost'] {
+  color: var(--brand-danger);
+}
+.controls {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.volume {
+  display: grid;
+  flex: 1;
+  min-width: 110px;
+  gap: 4px;
+  color: var(--brand-muted);
+  font-size: 11px;
+}
+.volume span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.volume input {
+  width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  margin: 0;
+  accent-color: var(--brand-accent);
+}
+.controls button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--brand-border);
+  border-radius: 8px;
+  background: var(--brand-raised);
+  color: var(--brand-text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.controls button[aria-pressed='true'] {
+  border-color: var(--brand-danger);
+  color: var(--brand-danger);
+}
+.panel summary:focus-visible,
+.controls button:focus-visible,
+.volume input:focus-visible {
+  outline: 2px solid var(--brand-accent-soft);
+  outline-offset: 2px;
+}
+.controls button:disabled,
+.volume input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.body .error {
+  color: var(--brand-danger);
+}

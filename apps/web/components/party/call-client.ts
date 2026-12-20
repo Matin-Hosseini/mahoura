@@ -8,6 +8,11 @@ import {
   type CallDeviceKind,
   type DeviceView,
 } from './call-devices';
+import {
+  normalizeParticipantAudio,
+  participantPlaybackVolume,
+  type ParticipantAudioPreference,
+} from './call-participant-audio';
 
 export type CallStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 export type CallKind = 'audio' | 'video' | 'screen';
@@ -21,6 +26,8 @@ export type CallView = {
   participants: Participant[];
   audioPlaybackBlocked: boolean;
   devices: DeviceView;
+  participantAudio: ReadonlyMap<string, ParticipantAudioPreference>;
+  participantAudioError: string;
   error: string;
 };
 
@@ -33,6 +40,8 @@ export const emptyCall: CallView = {
   participants: [],
   audioPlaybackBlocked: false,
   devices: emptyDevices,
+  participantAudio: new Map(),
+  participantAudioError: '',
   error: '',
 };
 
@@ -146,6 +155,40 @@ export class CallClient {
     }
   }
 
+  setParticipantAudio(identity: string, preference: ParticipantAudioPreference) {
+    if (!this.room || this.closed || this.state.status !== 'connected') return;
+    const participant = this.room.remoteParticipants.get(identity);
+    if (!participant) return;
+
+    const normalized = normalizeParticipantAudio(preference);
+    try {
+      participant.setVolume(participantPlaybackVolume(normalized));
+      const participantAudio = new Map(this.state.participantAudio);
+      participantAudio.set(identity, normalized);
+      this.update({ participantAudio, participantAudioError: '' });
+    } catch {
+      this.update({ participantAudioError: 'Could not change participant audio. Try again.' });
+    }
+  }
+
+  private restoreParticipantAudio() {
+    const room = this.room;
+    if (!room || this.closed) return;
+    let failed = false;
+    for (const [identity, participant] of room.remoteParticipants) {
+      const preference = this.state.participantAudio.get(identity);
+      if (!preference) continue;
+      try {
+        participant.setVolume(participantPlaybackVolume(preference));
+      } catch {
+        failed = true;
+      }
+    }
+    this.update({
+      participantAudioError: failed ? 'Could not restore participant audio. Try again.' : '',
+    });
+  }
+
   private refresh() {
     const room = this.room;
     if (!room || this.closed) return;
@@ -241,7 +284,11 @@ export class CallClient {
         if (isCurrent()) this.refresh();
       };
       room
-        .on(RoomEvent.ParticipantConnected, refresh)
+        .on(RoomEvent.ParticipantConnected, () => {
+          if (!isCurrent()) return;
+          this.restoreParticipantAudio();
+          refresh();
+        })
         .on(RoomEvent.ParticipantDisconnected, refresh)
         .on(RoomEvent.TrackPublished, refresh)
         .on(RoomEvent.TrackUnpublished, refresh)
@@ -252,6 +299,7 @@ export class CallClient {
         .on(RoomEvent.LocalTrackPublished, refresh)
         .on(RoomEvent.LocalTrackUnpublished, refresh)
         .on(RoomEvent.ActiveSpeakersChanged, refresh)
+        .on(RoomEvent.ConnectionQualityChanged, refresh)
         .on(RoomEvent.MediaDevicesChanged, () => {
           if (isCurrent()) void this.refreshDevices();
         })
@@ -267,6 +315,7 @@ export class CallClient {
         .on(RoomEvent.Reconnected, () => {
           if (!isCurrent()) return;
           this.update({ status: 'connected', error: '' });
+          this.restoreParticipantAudio();
           refresh();
           void this.refreshDevices();
         })
@@ -291,6 +340,8 @@ export class CallClient {
             status: 'error',
             pending: null,
             devices: emptyDevices,
+            participantAudio: emptyCall.participantAudio,
+            participantAudioError: '',
             audioPlaybackBlocked: false,
             participants: [],
             mic: false,
@@ -319,6 +370,8 @@ export class CallClient {
           status: 'error',
           pending: null,
           devices: emptyDevices,
+          participantAudio: emptyCall.participantAudio,
+          participantAudioError: '',
           audioPlaybackBlocked: false,
           participants: [],
           mic: false,
