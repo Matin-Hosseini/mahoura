@@ -1123,7 +1123,7 @@ export function WatchRoom({ id }: { id: string }) {
             )}
           </section>
           <RoomModeration
-            key={`${id}:${snapshot.participantId}`}
+            key={`moderation:${id}:${snapshot.participantId}`}
             path={path}
             snapshot={snapshot}
             connected={connected}
@@ -1131,7 +1131,7 @@ export function WatchRoom({ id }: { id: string }) {
           />
           {snapshot.permissions.groupCall ? (
             <CallPanel
-              key={`${id}:${snapshot.participantId}`}
+              key={`call:${id}:${snapshot.participantId}`}
               path={path}
               name={
                 snapshot.participants.find(

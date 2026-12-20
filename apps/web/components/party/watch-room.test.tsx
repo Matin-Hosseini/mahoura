@@ -55,6 +55,7 @@ it('holds locally, reports recovery, then follows a fresh snapshot without sendi
   const join = vi.spyOn(CallClient.prototype, 'start').mockResolvedValue();
   const leave = vi.spyOn(CallClient.prototype, 'stop').mockImplementation(() => undefined);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const consoleError = vi.spyOn(console, 'error');
   const { container } = render(<WatchRoom id="cinema" />);
   await screen.findByText('Reconnecting to the room…');
   const video = container.querySelector('video')!;
@@ -131,4 +132,7 @@ it('holds locally, reports recovery, then follows a fresh snapshot without sendi
   expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/playback'))).toBe(false);
   expect(join).toHaveBeenCalledOnce();
   expect(leave).not.toHaveBeenCalled();
+  expect(consoleError.mock.calls.some(([message]) => String(message).includes('same key'))).toBe(
+    false,
+  );
 });
