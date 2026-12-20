@@ -121,3 +121,7 @@ Viewers can wait together for up to ten seconds during buffering. After a networ
 ## Lounge device settings
 
 Participants can choose a microphone, camera and supported lounge audio output, refresh device lists, and recover from device changes without affecting the movie. See [Phase 5 — Lounge device settings](docs/phase-5-call-devices.md) for browser support and verification.
+
+## Participant audio and connection quality
+
+Participants can adjust or locally mute individual voices and view media connection quality without affecting the movie or other listeners. See [Phase 6 — Participant audio and connection quality](docs/phase-6-participant-audio.md) for behavior and verification.
