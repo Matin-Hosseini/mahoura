@@ -125,3 +125,7 @@ Participants can choose a microphone, camera and supported lounge audio output, 
 ## Participant audio and connection quality
 
 Participants can adjust or locally mute individual voices and view media connection quality without affecting the movie or other listeners. See [Phase 6 — Participant audio and connection quality](docs/phase-6-participant-audio.md) for behavior and verification.
+
+## Room moderation
+
+Room managers can lock admission and control individual media publication permissions. Recent moderation events are visible to room managers. See [Phase 7 — Room moderation](docs/phase-7-room-moderation.md) for access rules, verification and SFU limitations.

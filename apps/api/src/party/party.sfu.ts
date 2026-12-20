@@ -1,5 +1,6 @@
 import { ServiceUnavailableException } from '@nestjs/common';
-import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
+import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
+import { defaultMediaPermissions, type MediaPermissions } from './party.moderation';
 import type { ParticipantRole } from './party.protocol';
 
 export type PartySfuConfig = {
@@ -14,6 +15,7 @@ type SfuParticipant = {
   id: string;
   name: string;
   role: ParticipantRole;
+  mediaPermissions?: MediaPermissions;
 };
 
 type CallToken = {
@@ -68,6 +70,19 @@ function readConfig(): PartySfuConfig | undefined {
     throw new Error('LIVEKIT_TOKEN_TTL_SECONDS must be an integer from 60 to 600.');
 
   return { serverUrl, publicUrl, apiKey, apiSecret, tokenTtlSeconds: ttl };
+}
+
+function publishingPermissions(media: MediaPermissions) {
+  const sources: TrackSource[] = [];
+  if (media.microphone) sources.push(TrackSource.MICROPHONE);
+  if (media.camera) sources.push(TrackSource.CAMERA);
+  if (media.screenShare) sources.push(TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO);
+  return {
+    canPublish: sources.length > 0,
+    canPublishSources: sources,
+    canSubscribe: true,
+    canPublishData: false,
+  };
 }
 
 function roomName(roomId: string) {
@@ -175,9 +190,7 @@ export class PartySfuService {
       access.addGrant({
         roomJoin: true,
         room: name,
-        canPublish: true,
-        canSubscribe: true,
-        canPublishData: false,
+        ...publishingPermissions(participant.mediaPermissions ?? defaultMediaPermissions),
       });
       return {
         provider: 'livekit',
@@ -188,6 +201,31 @@ export class PartySfuService {
         expiresAt,
       };
     } catch {
+      throw this.unavailable();
+    }
+  }
+
+  async updateMediaPermissions(roomId: string, participantId: string, media: MediaPermissions) {
+    if (!this.enabled) return;
+    const { rooms } = this.requireConfig();
+    try {
+      const permission = publishingPermissions(media);
+      const name = roomName(roomId);
+      const participant = await rooms.updateParticipant(name, participantId, {
+        permission: { ...permission, canUpdateMetadata: false },
+      });
+      // Some server versions may leave a disallowed track present during a permission update.
+      for (const track of participant.tracks) {
+        if (track.muted || permission.canPublishSources.includes(track.source)) continue;
+        try {
+          await rooms.mutePublishedTrack(name, participantId, track.sid, true);
+        } catch (error) {
+          if (!notFound(error)) throw error;
+        }
+      }
+    } catch (error) {
+      // An offline member receives the persisted policy on their next token request.
+      if (notFound(error)) return;
       throw this.unavailable();
     }
   }

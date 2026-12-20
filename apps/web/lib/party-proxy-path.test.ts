@@ -39,6 +39,8 @@ describe('party API proxy allowlist', () => {
       `invites/${inviteId}`,
       `participants/${participantId}`,
       `participants/${participantId}/role`,
+      `participants/${participantId}/media`,
+      'moderation/lock',
     ]) {
       expect(isAllowedPartyProxyPath(`rooms/${roomId}/${endpoint}`)).toBe(true);
     }
@@ -53,6 +55,8 @@ describe('party API proxy allowlist', () => {
       `rooms/${roomId}/call`,
       `rooms/${roomId}/invites/not-a-uuid`,
       `rooms/${roomId}/participants/${participantId}/role/extra`,
+      `rooms/${roomId}/participants/${participantId}/media/extra`,
+      `rooms/${roomId}/moderation/lock/extra`,
       `rooms/${roomId}/queue/${inviteId}/extra`,
       `rooms/${roomId}/presence/extra`,
       `rooms/${roomId}/playback/buffering/extra`,

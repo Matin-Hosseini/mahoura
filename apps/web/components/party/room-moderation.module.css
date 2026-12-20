@@ -1,0 +1,96 @@
+.panel {
+  min-width: 0;
+  border: 1px solid var(--brand-border);
+  border-radius: 12px;
+  background: var(--brand-raised);
+  color: var(--brand-text);
+}
+.panel summary {
+  cursor: pointer;
+  padding: 12px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.body {
+  display: grid;
+  gap: 10px;
+  padding: 0 12px 12px;
+  min-width: 0;
+}
+.body h3,
+.body p {
+  margin: 0;
+}
+.body h3 {
+  font-size: 13px;
+}
+.body p {
+  color: var(--brand-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.body button {
+  justify-self: start;
+  padding: 8px 12px;
+  border: 1px solid var(--brand-border);
+  border-radius: 8px;
+  background: var(--brand-surface-bright);
+  color: var(--brand-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.list,
+.log {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.list li,
+.log li {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--brand-border);
+  border-radius: 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 6px;
+}
+.fields label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 11px;
+}
+.fields input {
+  accent-color: var(--brand-accent);
+}
+.log li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: space-between;
+}
+.log time {
+  color: var(--brand-muted);
+}
+.panel summary:focus-visible,
+.body button:focus-visible,
+.fields input:focus-visible {
+  outline: 2px solid var(--brand-accent-soft);
+  outline-offset: 2px;
+}
+.body button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.body .error {
+  color: var(--brand-danger);
+}

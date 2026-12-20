@@ -16,6 +16,7 @@ import { RippleButton } from '../ui/ripple-button';
 import { CallClient, emptyCall, type CallKind, type CallView } from './call-client';
 import { CallDeviceSettings } from './call-device-settings';
 import { CallParticipantControls } from './call-participant-controls';
+import type { MediaPermissions } from './protocol';
 import styles from './call-panel.module.css';
 
 type Props = {
@@ -23,6 +24,7 @@ type Props = {
   name: string;
   connected: boolean;
   maxParticipants: number;
+  mediaPermissions?: MediaPermissions;
 };
 
 function publication(
@@ -152,7 +154,7 @@ function ScreenShareTile({ participant }: { participant: Participant }) {
   );
 }
 
-export function CallPanel({ path, name, connected, maxParticipants }: Props) {
+export function CallPanel({ path, name, connected, maxParticipants, mediaPermissions }: Props) {
   const client = useRef<CallClient | null>(null);
   const [view, setView] = useState<CallView>(emptyCall);
 
@@ -231,6 +233,12 @@ export function CallPanel({ path, name, connected, maxParticipants }: Props) {
         </div>
       )}
 
+      {mediaPermissions && Object.values(mediaPermissions).some((allowed) => !allowed) && (
+        <p className={styles.error} role="status">
+          A room manager has restricted one or more of your publishing devices.
+        </p>
+      )}
+
       <div className={styles.toolbar} role="group" aria-label="Voice and video controls">
         <RippleButton
           type="button"
@@ -238,7 +246,8 @@ export function CallPanel({ path, name, connected, maxParticipants }: Props) {
           rippleColor="rgba(255,255,255,0.45)"
           aria-label={view.mic ? 'Turn microphone off' : 'Turn microphone on'}
           aria-pressed={view.mic}
-          disabled={!canControl}
+          disabled={!canControl || (mediaPermissions?.microphone === false && !view.mic)}
+          title={mediaPermissions?.microphone === false ? 'Blocked by a room manager' : undefined}
           onClick={() => toggle('audio')}
         >
           {view.mic ? <LuMic /> : <LuMicOff />}
@@ -250,7 +259,8 @@ export function CallPanel({ path, name, connected, maxParticipants }: Props) {
           rippleColor="rgba(255,255,255,0.45)"
           aria-label={view.camera ? 'Turn camera off' : 'Turn camera on'}
           aria-pressed={view.camera}
-          disabled={!canControl}
+          disabled={!canControl || (mediaPermissions?.camera === false && !view.camera)}
+          title={mediaPermissions?.camera === false ? 'Blocked by a room manager' : undefined}
           onClick={() => toggle('video')}
         >
           {view.camera ? <LuVideo /> : <LuVideoOff />}
@@ -262,7 +272,8 @@ export function CallPanel({ path, name, connected, maxParticipants }: Props) {
           rippleColor="rgba(255,255,255,0.45)"
           aria-label={view.screen ? 'Stop screen sharing' : 'Share screen'}
           aria-pressed={view.screen}
-          disabled={!canControl}
+          disabled={!canControl || (mediaPermissions?.screenShare === false && !view.screen)}
+          title={mediaPermissions?.screenShare === false ? 'Blocked by a room manager' : undefined}
           onClick={() => toggle('screen')}
         >
           <LuMonitorUp />
