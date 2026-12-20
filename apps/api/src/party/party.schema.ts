@@ -136,4 +136,9 @@ ALTER TABLE party_events ADD COLUMN IF NOT EXISTS participant_id uuid REFERENCES
 ALTER TABLE party_events ADD COLUMN IF NOT EXISTS participant_name text;
 CREATE INDEX IF NOT EXISTS party_events_room ON party_events (room_id, kind, id DESC);
 CREATE INDEX IF NOT EXISTS party_events_participant_rate ON party_events (room_id, participant_id, kind, created_at DESC);
+CREATE TABLE IF NOT EXISTS party_object_deletions (
+  object_key text PRIMARY KEY,
+  is_prefix boolean NOT NULL,
+  queued_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
 `;

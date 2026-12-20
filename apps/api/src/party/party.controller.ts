@@ -17,6 +17,7 @@ import {
 import type { Request, Response } from 'express';
 import { CHUNK_BYTES, requiredVideoVersion, validId } from './party.protocol';
 import { PartyService } from './party.service';
+import { sendPartyAsset } from './party.asset-response';
 
 const cookieName = (id: string) => `mahoura_room_${id}`;
 function credential(req: Request, id: string) {
@@ -230,22 +231,7 @@ export class PartyController {
       requiredVideoVersion(version),
       asset,
     );
-    res.set({
-      'Content-Type': media.type,
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'private, no-store',
-    });
-    res.sendFile(
-      media.path,
-      { cacheControl: false, lastModified: false, acceptRanges: true },
-      (error) => {
-        if (!error) return;
-        if (!res.headersSent) {
-          const status = 'status' in error && typeof error.status === 'number' ? error.status : 404;
-          res.status(status >= 400 && status <= 599 ? status : 404).end();
-        } else if (!res.destroyed) res.destroy();
-      },
-    );
+    await sendPartyAsset(media, req, res);
   }
 
   @Get(':id/video')
@@ -256,23 +242,7 @@ export class PartyController {
     @Res() res: Response,
   ) {
     const media = await this.party.media(id, credential(req, id), requiredVideoVersion(version));
-    res.set({
-      'Content-Type': media.type,
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'private, no-store',
-    });
-    // Express streams the file and implements byte ranges / HEAD / 416.
-    res.sendFile(
-      media.path,
-      { cacheControl: false, lastModified: false, acceptRanges: true, dotfiles: 'allow' },
-      (error) => {
-        if (!error) return;
-        if (!res.headersSent) {
-          const status = 'status' in error && typeof error.status === 'number' ? error.status : 404;
-          res.status(status >= 400 && status <= 599 ? status : 404).end();
-        } else if (!res.destroyed) res.destroy();
-      },
-    );
+    await sendPartyAsset(media, req, res);
   }
 
   @Post(':id/playback/buffering')

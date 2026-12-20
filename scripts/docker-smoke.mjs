@@ -56,6 +56,15 @@ async function verify(environment) {
     ]);
     assert.match(livekitCheck, /LiveKit authenticated API OK/);
   }
+  const minioCheck = compose(environment, [
+    'exec',
+    '-T',
+    'api',
+    'sh',
+    '-lc',
+    `cd ${environment === 'dev' ? '/workspace/apps/api' : '/app'} && node --input-type=module -e 'import { S3Client, HeadBucketCommand } from "@aws-sdk/client-s3"; const client = new S3Client({endpoint:process.env.PARTY_S3_ENDPOINT,region:process.env.PARTY_S3_REGION,forcePathStyle:true,credentials:{accessKeyId:process.env.PARTY_S3_ACCESS_KEY,secretAccessKey:process.env.PARTY_S3_SECRET_KEY}}); try { await client.send(new HeadBucketCommand({Bucket:process.env.PARTY_S3_BUCKET})); console.log("Object storage authenticated API OK"); } finally { client.destroy(); }'`,
+  ]);
+  assert.match(minioCheck, /Object storage authenticated API OK/);
   const get = (port, path) =>
     fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(10000) });
   const page = await get(web, '/');
