@@ -64,6 +64,7 @@ services:
       REDIS_PORT: '6379'
       REDIS_PASSWORD: ${PROD_REDIS_PASSWORD:?Run node scripts/init-docker-env.mjs first}
       PARTY_MEDIA_DIR: /var/lib/mahoura/media
+      PARTY_CREATE_KEY: ${PARTY_CREATE_KEY:-}
       PARTY_S3_ENDPOINT: http://minio:9000
       PARTY_S3_BUCKET: mahoura-media
       PARTY_S3_REGION: us-east-1

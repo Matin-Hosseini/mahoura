@@ -50,6 +50,7 @@ export type Snapshot = {
   hostName: string;
   guestName: string | null;
   revision: number;
+  videoVersion?: number;
   expiresAt: string;
   serverNow: number;
   invite?: string;
@@ -102,14 +103,27 @@ export async function api<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetch(path, {
-    method,
-    cache: 'no-store',
-    signal,
-    ...(body === undefined
-      ? {}
-      : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  });
+  const request = (payload: unknown) =>
+    fetch(path, {
+      method,
+      cache: 'no-store',
+      signal,
+      ...(payload === undefined
+        ? {}
+        : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+    });
+  let response = await request(body);
+  if (
+    response.status === 403 &&
+    path === '/api/party/rooms' &&
+    method === 'POST' &&
+    body !== null &&
+    typeof body === 'object' &&
+    typeof window !== 'undefined'
+  ) {
+    const creationKey = window.prompt('Enter the room creation access key.');
+    if (creationKey) response = await request({ ...body, creationKey });
+  }
   if (!response.ok) {
     let message = `Request failed (${response.status}).`;
     try {

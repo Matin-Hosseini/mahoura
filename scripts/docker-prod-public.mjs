@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -76,6 +76,12 @@ async function main() {
 
   if (!existsSync(join(root, '.env.prod'))) {
     throw new Error('Missing .env.prod. Run "pnpm docker:env" first.');
+  }
+  const prodEnv = readFileSync(join(root, '.env.prod'), 'utf8');
+  if (!/^PARTY_CREATE_KEY=[a-fA-F0-9]{64}\s*$/m.test(prodEnv)) {
+    throw new Error(
+      'Public access requires PARTY_CREATE_KEY set to a 64-digit random hex key in .env.prod. Recreate the production API before enabling Funnel.',
+    );
   }
 
   let health;

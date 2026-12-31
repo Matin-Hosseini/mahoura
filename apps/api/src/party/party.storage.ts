@@ -139,12 +139,20 @@ export class PartyObjectStorage {
     }
   }
 
-  // The caller holds the room lock when migrating an existing local asset.
-  async asset(path: string, type: string): Promise<PartyAsset> {
+  // Only legacy migration needs an asset lock; normal HEAD/GET never locks a room.
+  async asset(
+    path: string,
+    type: string,
+    migrate?: (publish: () => Promise<void>) => Promise<void>,
+  ): Promise<PartyAsset> {
     if (!this.config) return { path, type };
     let size = await this.size(path);
     if (size === undefined) {
-      await this.publish(path, type);
+      const publish = async () => {
+        if ((await this.size(path)) === undefined) await this.publish(path, type);
+      };
+      if (migrate) await migrate(publish);
+      else await publish();
       size = await this.size(path);
     }
     if (size === undefined) throw unavailable();

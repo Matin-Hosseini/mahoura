@@ -44,7 +44,11 @@ export class PartyController {
   @Post()
   @Header('Cache-Control', 'no-store')
   async create(@Body() body: Record<string, unknown>, @Res({ passthrough: true }) res: Response) {
-    const { id, hostToken } = await this.party.create(body?.name, body?.maxParticipants);
+    const { id, hostToken } = await this.party.create(
+      body?.name,
+      body?.maxParticipants,
+      body?.creationKey,
+    );
     session(res, id, hostToken);
     return { id };
   }
@@ -140,6 +144,12 @@ export class PartyController {
   @HttpCode(200)
   reserve(@Param('id') id: string, @Req() req: Request, @Body() body: Record<string, unknown>) {
     return this.party.reserve(id, credential(req, id), body ?? {});
+  }
+
+  @Delete(':id/video')
+  @Header('Cache-Control', 'no-store')
+  cancelUpload(@Param('id') id: string, @Req() req: Request, @Query('v') version: string) {
+    return this.party.cancelUpload(id, credential(req, id), requiredVideoVersion(version));
   }
 
   @Post(':id/queue')
