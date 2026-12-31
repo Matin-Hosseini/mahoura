@@ -19,6 +19,7 @@ type Props = {
   queueUploading: string;
   canSelect: boolean;
   autoNext: boolean;
+  autoNextBusy?: boolean;
   onAutoNext: (value: boolean) => void;
   onAdd: (files: File[]) => void;
   onAction: (action: 'select' | 'move' | 'remove', id: string, direction?: number) => void;
@@ -33,6 +34,7 @@ export function Playlist({
   queueUploading,
   canSelect,
   autoNext,
+  autoNextBusy = false,
   onAutoNext,
   onAdd,
   onAction,
@@ -70,9 +72,10 @@ export function Playlist({
           <input
             type="checkbox"
             checked={autoNext}
+            disabled={!connected || busy || autoNextBusy}
             onChange={(event) => onAutoNext(event.target.checked)}
           />{' '}
-          Auto-play the next ready film
+          Automatically load the next ready film
         </label>
       )}
       {queueUploading && (

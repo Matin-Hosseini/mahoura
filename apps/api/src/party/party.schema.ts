@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS party_rooms (
 -- Idempotent migrations for existing development and production databases.
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS room_locked boolean NOT NULL DEFAULT false;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS upload_pending boolean NOT NULL DEFAULT false;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS auto_next boolean NOT NULL DEFAULT true;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_duration double precision;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS duration_checked boolean NOT NULL DEFAULT false;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS buffering_ids uuid[] NOT NULL DEFAULT '{}';
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS buffer_again_at timestamptz;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_conversion text;
@@ -124,6 +127,8 @@ CREATE TABLE IF NOT EXISTS party_queue (
   CHECK (uploaded >= 0 AND uploaded <= size)
 );
 ALTER TABLE party_queue ADD COLUMN IF NOT EXISTS upload_pending boolean NOT NULL DEFAULT false;
+ALTER TABLE party_queue ADD COLUMN IF NOT EXISTS duration double precision;
+ALTER TABLE party_queue ADD COLUMN IF NOT EXISTS duration_checked boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS party_queue_order ON party_queue (room_id, ordinal);
 CREATE INDEX IF NOT EXISTS party_rooms_expiry ON party_rooms (expires_at);
 CREATE TABLE IF NOT EXISTS party_events (

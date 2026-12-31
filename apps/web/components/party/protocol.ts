@@ -51,6 +51,7 @@ export type Snapshot = {
   guestName: string | null;
   revision: number;
   videoVersion?: number;
+  autoNext?: boolean;
   expiresAt: string;
   serverNow: number;
   invite?: string;
@@ -58,6 +59,7 @@ export type Snapshot = {
     name: string;
     version: number;
     completed: boolean;
+    duration?: number | null;
     size: number;
     uploaded: number;
     ready: boolean;

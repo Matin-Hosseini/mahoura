@@ -15,9 +15,11 @@ describe('party API proxy allowlist', () => {
     for (const endpoint of [
       'join',
       'events',
+      'clock',
       'video',
       'playback',
       'playback/buffering',
+      'playback/auto-next',
       'chat',
       'reaction',
       'typing',

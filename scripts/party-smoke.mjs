@@ -889,9 +889,53 @@ try {
     ),
     sample,
   );
+  // Clock access is authenticated and auto-next is a shared manager setting.
+  await call(`${room}/clock`, { status: 401 });
+  const clock = await json(`${room}/clock`, { cookie: guest });
+  assert(Number.isFinite(clock.serverNow));
+  await call(`${room}/playback/auto-next`, {
+    method: 'PATCH',
+    cookie: guest,
+    json: { enabled: false },
+    status: 403,
+  });
+  const disabledAuto = await json(`${room}/playback/auto-next`, {
+    method: 'PATCH',
+    cookie: host,
+    json: { enabled: false },
+  });
+  assert.equal(disabledAuto.autoNext, false);
+  assert.equal((await json(room, { cookie: guest })).autoNext, false);
+  const automatic = await json(queueUrl, { method: 'POST', cookie: host, json: removedMeta });
+  await queuePut(automatic, 0, nextSample);
+  const completed = await playbackCommand(host, {
+    playing: false,
+    position: 1,
+    completed: true,
+    version: promoted.video.version,
+  });
+  assert.equal(completed.video.completed, true);
+  assert.equal(completed.video.version, promoted.video.version);
+  await json(`${room}/playback/auto-next`, {
+    method: 'PATCH',
+    cookie: host,
+    json: { enabled: true },
+  });
+  await playbackCommand(host, { playing: false, position: 0, version: promoted.video.version });
+  const autoPromoted = await playbackCommand(host, {
+    playing: false,
+    position: 1,
+    completed: true,
+    version: promoted.video.version,
+  });
+  assert.equal(autoPromoted.video.version, promoted.video.version + 1);
+  assert.equal(autoPromoted.video.name, removedMeta.name);
+  assert.equal(autoPromoted.playback.playing, false);
+  assert.equal(autoPromoted.queue.length, 0);
+
   // Leave one uploaded queued file for the room cleanup path.
-  const cleanupFilm = await json(queueUrl, { method: 'POST', cookie: host, json: removedMeta });
-  await queuePut(cleanupFilm, 0, nextSample);
+  const cleanupFilm = await json(queueUrl, { method: 'POST', cookie: host, json: queuedMeta });
+  await queuePut(cleanupFilm, 0, sample);
   await reader.cancel();
   reader = undefined;
   await json(room, { method: 'DELETE', cookie: host });
@@ -1027,12 +1071,24 @@ try {
       }
       // Both a completed MKV and a failed conversion can be replaced in the same room.
       if (valid) {
-        await playbackCommand(host, {
-          playing: false,
-          position: 1,
-          completed: true,
+        assert(state.video.duration > 0, 'converted film duration is measured by FFprobe');
+        const started = await playbackCommand(host, {
+          playing: true,
+          position: 0,
+          scheduled: true,
           version: state.video.version,
         });
+        assert(started.playback.changedAt >= started.serverNow - 1000);
+        const completionDeadline = Date.now() + Math.ceil(state.video.duration * 1000) + 10_000;
+        let finished;
+        do {
+          finished = await json(room, { cookie: host });
+          if (finished.video.completed) break;
+          await sleep(250);
+        } while (Date.now() < completionDeadline);
+        assert.equal(finished.video.completed, true, 'server finishes without an ended event');
+        assert.equal(finished.playback.playing, false);
+        assert.equal(finished.playback.position, state.video.duration);
       }
       const replacement = await json(`${room}/video`, {
         method: 'POST',
