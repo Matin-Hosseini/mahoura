@@ -10,7 +10,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -67,6 +67,7 @@ type Room = {
   video_version: number;
   playback_revision: number;
   video_completed: boolean;
+  upload_pending: boolean;
   video_size: string;
   uploaded: string;
   playing: boolean;
@@ -121,6 +122,7 @@ type QueueFilm = {
   fingerprint: string;
   size: string;
   uploaded: string;
+  upload_pending: boolean;
 };
 const MKV = 'video/x-matroska';
 const videoReady = (room: Room) =>
@@ -152,6 +154,9 @@ export class PartyService implements OnModuleDestroy {
   private readonly sfu = new PartySfuService();
   private readonly typing = new PartyTyping((id) => this.notify(id));
   private readonly sweep?: ReturnType<typeof setInterval>;
+  private readonly uploadSweep?: ReturnType<typeof setInterval>;
+  private uploadSweepRunning = false;
+  private deletionSweep?: Promise<void>;
   private closing = false;
   private hlsJob?: {
     stop: () => void;
@@ -181,6 +186,10 @@ export class PartyService implements OnModuleDestroy {
         void this.cleanup().catch(() => this.logger.warn('Party cleanup failed'));
       }, 5 * 60_000);
       this.sweep.unref();
+      this.uploadSweep = setInterval(() => {
+        void this.recoverUploads();
+      }, 5000);
+      this.uploadSweep.unref();
     }
     const { REDIS_HOST, REDIS_PASSWORD } = process.env;
     if (REDIS_HOST && REDIS_PASSWORD) {
@@ -355,13 +364,127 @@ export class PartyService implements OnModuleDestroy {
       : this.mediaPath(room.id, room.video_version);
   }
 
+  // Both local and object-storage deletion are durable, post-commit work.
   private async queueObjectDelete(client: PoolClient, path: string, prefix = false) {
-    if (!this.objects.enabled) return;
     const key = this.objects.key(path) + (prefix ? '/' : '');
     await client.query(
       'INSERT INTO party_object_deletions(object_key,is_prefix) VALUES($1,$2) ON CONFLICT DO NOTHING',
       [key, prefix],
     );
+  }
+
+  // Session-level lock fences publication and deletion of the same immutable
+  // asset. No room row is locked during remote I/O.
+  private async withAssetLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+    if (!this.pool) throw new ServiceUnavailableException('Party database is not configured.');
+    const connection = await this.pool.connect();
+    connection.on('error', () => this.logger.warn('Media asset lock connection failed'));
+    try {
+      const result = await connection.query<{ locked: boolean }>(
+        'SELECT pg_try_advisory_lock(820040, hashtext($1)) AS locked',
+        [key],
+      );
+      if (!result.rows[0]?.locked)
+        throw new ServiceUnavailableException('Media is being processed. Try again shortly.');
+      return await work();
+    } finally {
+      // Destroy the connection to unconditionally release the session lock.
+      connection.release(true);
+    }
+  }
+
+  private async finalizeUpload(id: string, version: number, filmId?: string) {
+    const path = filmId ? this.mediaPath(filmId, 0) : this.mediaPath(id, version);
+    // An active upload is always addressed by room id + version.
+    await this.withAssetLock(this.objects.key(path), async () => {
+      const candidate = await this.readOnlyTransaction(async (client) => {
+        const { rows } = await client.query<Room>(
+          'SELECT * FROM party_rooms WHERE id=$1 AND expires_at > clock_timestamp()',
+          [id],
+        );
+        const room = rows[0];
+        if (!room) return undefined;
+        if (!filmId) {
+          if (room.video_version !== version || !room.upload_pending || room.active_media_id)
+            return undefined;
+          return room.video_type ?? 'application/octet-stream';
+        }
+        const { rows: films } = await client.query<QueueFilm>(
+          'SELECT * FROM party_queue WHERE room_id=$1 AND id=$2 AND upload_pending',
+          [id, filmId],
+        );
+        return films[0]?.type;
+      });
+      if (!candidate) return;
+      await this.objects.publish(path, candidate);
+      const committed = await this.transaction(async (client) => {
+        const { rows } = await client.query<Room>(
+          'SELECT * FROM party_rooms WHERE id=$1 AND expires_at > clock_timestamp() FOR UPDATE',
+          [id],
+        );
+        const room = rows[0];
+        if (!room) return false;
+        if (filmId) {
+          const result = await client.query(
+            'UPDATE party_queue SET uploaded=size, upload_pending=false WHERE room_id=$1 AND id=$2 AND upload_pending',
+            [id, filmId],
+          );
+          if (!result.rowCount) return false;
+        } else {
+          if (room.video_version !== version || !room.upload_pending || room.active_media_id)
+            return false;
+          await client.query(
+            'UPDATE party_rooms SET uploaded=video_size, upload_pending=false WHERE id=$1',
+            [id],
+          );
+        }
+        await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+        return true;
+      });
+      if (committed) {
+        await this.clearUploadStaging(path);
+        if (!filmId && candidate === MKV) this.prepareMkv(id);
+        this.notify(id);
+      } else {
+        await this.transaction((client) => this.queueObjectDelete(client, path));
+      }
+    });
+  }
+
+  private async recoverUploads() {
+    if (this.closing || this.uploadSweepRunning || !this.objects.enabled) return;
+    this.uploadSweepRunning = true;
+    try {
+      await this.ready();
+      const pending = await this.readOnlyTransaction(async (client) => {
+        const { rows } = await client.query<{
+          id: string;
+          version: number;
+          film_id: string | null;
+        }>(
+          `SELECT id, video_version AS version, NULL::uuid AS film_id
+           FROM party_rooms WHERE upload_pending AND expires_at > clock_timestamp()
+           UNION ALL
+           SELECT q.room_id, r.video_version, q.id FROM party_queue q
+           JOIN party_rooms r ON r.id=q.room_id
+           WHERE q.upload_pending AND r.expires_at > clock_timestamp()
+           LIMIT 12`,
+        );
+        return rows;
+      });
+      for (const job of pending) {
+        if (this.closing) break;
+        try {
+          await this.finalizeUpload(job.id, job.version, job.film_id ?? undefined);
+        } catch {
+          this.logger.warn('Pending media publication will be retried');
+        }
+      }
+    } catch {
+      this.logger.warn('Pending media recovery failed');
+    } finally {
+      this.uploadSweepRunning = false;
+    }
   }
 
   private async queueMediaDelete(
@@ -378,40 +501,59 @@ export class PartyService implements OnModuleDestroy {
     await this.queueObjectDelete(client, this.hlsPath(id, version), true);
   }
 
-  private async drainObjectDeletes() {
-    if (!this.objects.enabled) return;
+  private drainObjectDeletes() {
+    this.deletionSweep ??= this.runObjectDeletes().finally(() => {
+      this.deletionSweep = undefined;
+    });
+    return this.deletionSweep;
+  }
+
+  private async runObjectDeletes() {
     try {
-      for (let index = 0; index < 30; index++) {
-        const deleted = await this.transaction(async (client) => {
-          const { rows } = await client.query<{ object_key: string; is_prefix: boolean }>(
-            'SELECT object_key,is_prefix FROM party_object_deletions ORDER BY queued_at LIMIT 1 FOR UPDATE SKIP LOCKED',
-          );
-          const item = rows[0];
-          if (!item) return false;
-          await this.objects.remove(item.object_key, item.is_prefix);
-          await client.query('DELETE FROM party_object_deletions WHERE object_key=$1', [
-            item.object_key,
-          ]);
-          return true;
-        });
-        if (!deleted) break;
+      const pending = await this.readOnlyTransaction(async (client) => {
+        const { rows } = await client.query<{ object_key: string; is_prefix: boolean }>(
+          'SELECT object_key,is_prefix FROM party_object_deletions ORDER BY queued_at LIMIT 30',
+        );
+        return rows;
+      });
+      for (const item of pending) {
+        try {
+          await this.withAssetLock(item.object_key, async () => {
+            const exists = await this.readOnlyTransaction(async (client) => {
+              const result = await client.query(
+                'SELECT 1 FROM party_object_deletions WHERE object_key=$1',
+                [item.object_key],
+              );
+              return !!result.rowCount;
+            });
+            if (!exists) return;
+            const relative = item.object_key.slice('media/'.length).replace(/\/$/, '');
+            const path = resolve(this.directory, relative);
+            if (
+              !item.object_key.startsWith('media/') ||
+              this.objects.key(path) !== `media/${relative}`
+            )
+              throw new Error('Invalid cleanup path.');
+            await this.objects.remove(item.object_key, item.is_prefix);
+            await rm(path, { force: true, recursive: item.is_prefix });
+            await this.transaction(async (client) => {
+              await client.query('DELETE FROM party_object_deletions WHERE object_key=$1', [
+                item.object_key,
+              ]);
+            });
+          });
+        } catch {
+          this.logger.warn('Media cleanup will be retried');
+        }
       }
     } catch {
-      this.logger.warn('Object storage cleanup will be retried');
+      this.logger.warn('Media cleanup sweep failed');
     }
   }
 
   private async clearUploadStaging(path: string | undefined) {
     if (!this.objects.enabled || !path) return;
     await rm(path, { force: true }).catch(() => this.logger.warn('Upload staging cleanup failed'));
-  }
-
-  private async removeMedia(id: string, version: number, mediaId: string | null = null) {
-    await Promise.all([
-      rm(mediaId ? this.mediaPath(mediaId, 0) : this.mediaPath(id, version), { force: true }),
-      rm(this.convertedPath(id, version), { force: true }),
-      rm(this.hlsPath(id, version), { recursive: true, force: true }),
-    ]);
   }
 
   private checkVersion(room: Room, version: number) {
@@ -477,14 +619,16 @@ export class PartyService implements OnModuleDestroy {
           if (stopped) preparation.stop();
           const success = await preparation.result.catch(() => false);
           if (stopped) return;
-          await this.transaction(async (client) => {
-            const { rows } = await client.query<Room>(
-              'SELECT * FROM party_rooms WHERE id=$1 AND expires_at > clock_timestamp() FOR UPDATE',
-              [id],
-            );
-            const current = rows[0];
-            if (!current || current.video_version !== version || current.hls_version !== version)
-              return;
+          await this.withAssetLock(this.objects.key(output) + '/', async () => {
+            const stillCurrent = await this.readOnlyTransaction(async (client) => {
+              const { rows } = await client.query<Room>(
+                'SELECT * FROM party_rooms WHERE id=$1 AND expires_at > clock_timestamp()',
+                [id],
+              );
+              const current = rows[0];
+              return current?.video_version === version && current.hls_version === version;
+            });
+            if (!stillCurrent || stopped) return;
             if (success) {
               if (this.objects.enabled) {
                 await this.objects.remove(this.objects.key(output) + '/', true);
@@ -500,10 +644,15 @@ export class PartyService implements OnModuleDestroy {
               }
               await rename(staging, output);
             }
-            await client.query(
-              'UPDATE party_rooms SET hls_status=$2, revision=revision+1 WHERE id=$1',
-              [id, success ? 'ready' : 'failed'],
-            );
+            await this.transaction(async (client) => {
+              const result = await client.query(
+                `UPDATE party_rooms SET hls_status=$3, revision=revision+1
+                 WHERE id=$1 AND video_version=$2 AND hls_version=$2
+                   AND expires_at > clock_timestamp()`,
+                [id, version, success ? 'ready' : 'failed'],
+              );
+              if (!result.rowCount) await this.queueObjectDelete(client, output, true);
+            });
           });
           this.notify(id);
         } catch (error) {
@@ -568,15 +717,24 @@ export class PartyService implements OnModuleDestroy {
 
   async hlsMedia(id: string, secret: unknown, version: number, asset: string) {
     await this.ready();
-    return this.transaction(async (client) => {
-      const room = await this.room(client, id, this.objects.enabled);
-      await this.member(client, room, secret);
-      this.checkVersion(room, version);
-      const type = hlsAsset(asset);
-      if (!type || room.hls_version !== version || room.hls_status !== 'ready')
-        throw new NotFoundException('Adaptive video is not ready.');
-      return this.objects.asset(resolve(this.hlsPath(id, version), asset), type);
-    });
+    const authorize = () =>
+      this.readOnlyTransaction(async (client) => {
+        const room = await this.room(client, id);
+        await this.member(client, room, secret);
+        this.checkVersion(room, version);
+        const type = hlsAsset(asset);
+        if (!type || room.hls_version !== version || room.hls_status !== 'ready')
+          throw new NotFoundException('Adaptive video is not ready.');
+        return type;
+      });
+    const type = await authorize();
+    const folder = this.hlsPath(id, version);
+    return this.objects.asset(resolve(folder, asset), type, (publish) =>
+      this.withAssetLock(this.objects.key(folder) + '/', async () => {
+        await authorize();
+        await publish();
+      }),
+    );
   }
 
   private prepareMkv(id: string) {
@@ -585,9 +743,9 @@ export class PartyService implements OnModuleDestroy {
     let output = '';
     let job: ReturnType<typeof startMkvConversion> | undefined;
     let input: Awaited<ReturnType<PartyObjectStorage['encoderInput']>> | undefined;
-    const finished = this.transaction(async (client) => {
+    const finished = this.readOnlyTransaction(async (client) => {
       const { rows } = await client.query<Room>(
-        'SELECT * FROM party_rooms WHERE id=$1 AND expires_at > clock_timestamp() FOR UPDATE',
+        'SELECT * FROM party_rooms WHERE id=$1 AND expires_at > clock_timestamp()',
         [id],
       );
       const room = rows[0];
@@ -599,30 +757,38 @@ export class PartyService implements OnModuleDestroy {
         room.video_conversion !== null
       )
         return;
-      version = room.video_version;
-      output = this.convertedPath(id, version);
-      input = await this.objects.encoderInput(this.activePath(room));
-      if (this.closing) return;
-      job = startMkvConversion(input.path, output);
-      // Attach rejection handling immediately, including while COMMIT is in flight.
-      void job.result.catch(() => false);
+      return room;
     })
+      .then(async (room) => {
+        if (!room || this.closing) return;
+        version = room.video_version;
+        output = this.convertedPath(id, version);
+        input = await this.objects.encoderInput(this.activePath(room));
+        if (this.closing) return;
+        job = startMkvConversion(input.path, output);
+      })
       .then(async () => {
         if (!job) return;
         const success = await job.result.catch(() => false);
         if (this.closing) return;
-        await this.transaction(async (client) => {
-          const { rows } = await client.query<Room>(
-            'SELECT * FROM party_rooms WHERE id=$1 AND expires_at > clock_timestamp() FOR UPDATE',
-            [id],
-          );
-          if (!rows[0] || rows[0].video_version !== version) return;
-          if (success) await this.objects.publish(output, 'video/mp4');
+        await this.withAssetLock(this.objects.key(output), async () => {
+          const stillCurrent = await this.readOnlyTransaction(async (client) => {
+            const { rows } = await client.query<Room>(
+              'SELECT * FROM party_rooms WHERE id=$1 AND expires_at > clock_timestamp()',
+              [id],
+            );
+            return rows[0]?.video_version === version;
+          });
+          if (stillCurrent && success) await this.objects.publish(output, 'video/mp4');
           else await rm(output, { force: true });
-          await client.query(
-            'UPDATE party_rooms SET video_conversion=$2, revision=revision+1 WHERE id=$1',
-            [id, success ? 'ready' : 'failed'],
-          );
+          await this.transaction(async (client) => {
+            const result = await client.query(
+              `UPDATE party_rooms SET video_conversion=$3, revision=revision+1
+               WHERE id=$1 AND video_version=$2 AND expires_at > clock_timestamp()`,
+              [id, version, success ? 'ready' : 'failed'],
+            );
+            if (!result.rowCount) await this.queueObjectDelete(client, output);
+          });
         });
         if (!success) this.logger.warn(`MKV conversion failed for room ${id}`);
         this.notify(id);
@@ -681,7 +847,17 @@ export class PartyService implements OnModuleDestroy {
     };
   }
 
-  async create(name: unknown, requestedCapacity?: unknown) {
+  async create(name: unknown, requestedCapacity?: unknown, creationKey?: unknown) {
+    const configuredKey = process.env.PARTY_CREATE_KEY;
+    if (
+      configuredKey &&
+      (typeof creationKey !== 'string' ||
+        !timingSafeEqual(
+          Buffer.from(digest(configuredKey), 'hex'),
+          Buffer.from(digest(creationKey), 'hex'),
+        ))
+    )
+      throw new ForbiddenException('Room creation requires an access key.');
     const hostName = text(name, 40);
     const maxParticipants = roomCapacity(requestedCapacity);
     await this.ready();
@@ -881,6 +1057,7 @@ export class PartyService implements OnModuleDestroy {
         hostName: room.host_name,
         guestName: room.guest_name,
         revision: room.revision,
+        videoVersion: room.video_version,
         expiresAt: room.expires_at.toISOString(),
         serverNow: now.rows[0].now.getTime(),
         invite: availableInvite.rowCount ? initialInvite : undefined,
@@ -1024,15 +1201,23 @@ export class PartyService implements OnModuleDestroy {
       if (offset !== current || current + bytes.length > Number(film.size))
         throw new ConflictException('Upload offset changed. Select the same file to resume.');
       const path = this.mediaPath(filmId, 0);
-      await this.writeChunk(path, film.type, current, bytes);
       const next = current + bytes.length;
       const complete = next === Number(film.size);
-      if (complete) await this.objects.publish(path, film.type);
-      await client.query('UPDATE party_queue SET uploaded=$2 WHERE id=$1', [filmId, next]);
+      if (film.upload_pending) {
+        if (!complete) throw new ConflictException('The final upload chunk is being published.');
+        return { uploaded: next, pending: true };
+      }
+      await this.writeChunk(path, film.type, current, bytes);
+      const pending = complete && this.objects.enabled;
+      await client.query('UPDATE party_queue SET uploaded=$2, upload_pending=$3 WHERE id=$1', [
+        filmId,
+        pending ? current : next,
+        pending,
+      ]);
       await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
-      return { uploaded: next, path: complete ? path : undefined };
+      return { uploaded: next, pending };
     });
-    await this.clearUploadStaging(result.path);
+    if (result.pending) await this.finalizeUpload(id, 0, filmId);
     this.notify(id);
     return { uploaded: result.uploaded };
   }
@@ -1050,9 +1235,9 @@ export class PartyService implements OnModuleDestroy {
       ]);
       if (!result.rowCount) throw new NotFoundException('Film not found.');
       await this.queueObjectDelete(client, this.mediaPath(filmId, 0));
-      await rm(this.mediaPath(filmId, 0), { force: true });
       await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
     });
+    void this.drainObjectDeletes();
     this.notify(id);
     return this.snapshot(id, secret);
   }
@@ -1094,7 +1279,7 @@ export class PartyService implements OnModuleDestroy {
     if (body.onlyIfCompleted !== undefined && typeof body.onlyIfCompleted !== 'boolean')
       throw new BadRequestException('Invalid automatic selection condition.');
     await this.ready();
-    const previous = await this.transaction(async (client) => {
+    await this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(820032)');
       const room = await this.room(client, id, true);
       await this.member(client, room, secret);
@@ -1121,10 +1306,8 @@ export class PartyService implements OnModuleDestroy {
       await client.query('DELETE FROM party_queue WHERE id=$1', [film.id]);
       if (room.video_name)
         await this.queueMediaDelete(client, id, room.video_version, room.active_media_id);
-      return room;
     });
-    if (previous.video_name)
-      await this.removeMedia(id, previous.video_version, previous.active_media_id);
+    void this.drainObjectDeletes();
     this.notify(id);
     return this.snapshot(id, secret);
   }
@@ -1139,7 +1322,7 @@ export class PartyService implements OnModuleDestroy {
     if (type !== 'video/mp4' && type !== 'video/webm' && type !== MKV)
       throw new BadRequestException('Use an MP4, WebM or MKV video.');
     await this.ready();
-    const previous = await this.transaction(async (client) => {
+    await this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(820032)');
       const room = await this.room(client, id, true);
       this.requireManager(await this.member(client, room, secret));
@@ -1149,9 +1332,10 @@ export class PartyService implements OnModuleDestroy {
           Number(room.video_size) === size &&
           room.video_type === type &&
           room.video_fingerprint === fingerprint &&
-          Number(room.uploaded) < size
+          !room.video_completed &&
+          room.video_conversion !== 'failed'
         )
-          return undefined;
+          return;
         if (!room.video_completed && room.video_conversion !== 'failed')
           throw new ConflictException('Finish the current film before choosing the next one.');
       }
@@ -1159,7 +1343,7 @@ export class PartyService implements OnModuleDestroy {
       await client.query(
         `UPDATE party_rooms
          SET video_name=$2, video_size=$3, video_type=$4, video_fingerprint=$5,
-             uploaded=0, video_conversion=NULL, video_completed=false, active_media_id=NULL,
+             uploaded=0, upload_pending=false, video_conversion=NULL, video_completed=false, active_media_id=NULL,
              video_version=video_version+1, playing=false, position=0,
              buffering_ids='{}', buffer_again_at=NULL, changed_at=clock_timestamp(), revision=revision+1,
              playback_revision=playback_revision+1
@@ -1168,9 +1352,33 @@ export class PartyService implements OnModuleDestroy {
       );
       if (room.video_name)
         await this.queueMediaDelete(client, id, room.video_version, room.active_media_id);
-      return room.video_name ? room : undefined;
     });
-    if (previous) await this.removeMedia(id, previous.video_version, previous.active_media_id);
+    void this.drainObjectDeletes();
+    this.notify(id);
+    return this.snapshot(id, secret);
+  }
+
+  async cancelUpload(id: string, secret: unknown, version: number) {
+    await this.ready();
+    await this.transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(820032)');
+      const room = await this.room(client, id, true);
+      this.requireManager(await this.member(client, room, secret));
+      this.checkVersion(room, version);
+      if (!room.video_name || videoReady(room) || room.video_size === room.uploaded)
+        throw new ConflictException('There is no incomplete active upload to cancel.');
+      await this.queueMediaDelete(client, id, version, room.active_media_id);
+      await client.query(
+        `UPDATE party_rooms SET active_media_id=NULL, video_name=NULL, video_type=NULL,
+         video_fingerprint=NULL, video_size=0, uploaded=0, upload_pending=false,
+         video_conversion=NULL, video_completed=false, hls_status=NULL, hls_version=NULL,
+         video_version=video_version+1, playing=false, position=0, buffering_ids='{}',
+         buffer_again_at=NULL, changed_at=clock_timestamp(), revision=revision+1,
+         playback_revision=playback_revision+1 WHERE id=$1`,
+        [id],
+      );
+    });
+    void this.drainObjectDeletes();
     this.notify(id);
     return this.snapshot(id, secret);
   }
@@ -1192,37 +1400,46 @@ export class PartyService implements OnModuleDestroy {
       )
         throw new ConflictException('Upload offset changed. Refresh and retry the same file.');
       const path = this.activePath(room);
-      await this.writeChunk(path, room.video_type, current, bytes);
       const next = current + bytes.length;
       const complete = next === Number(room.video_size);
-      if (complete) await this.objects.publish(path, room.video_type ?? 'application/octet-stream');
-      await client.query('UPDATE party_rooms SET uploaded=$2, revision=revision+1 WHERE id=$1', [
-        id,
-        next,
-      ]);
-      return {
-        uploaded: next,
-        path: complete ? path : undefined,
-        convert: room.video_type === MKV && complete,
-      };
+      if (room.upload_pending) {
+        if (!complete) throw new ConflictException('The final upload chunk is being published.');
+        return { uploaded: next, pending: true, convert: false };
+      }
+      await this.writeChunk(path, room.video_type, current, bytes);
+      const pending = complete && this.objects.enabled;
+      await client.query(
+        'UPDATE party_rooms SET uploaded=$2, upload_pending=$3, revision=revision+1 WHERE id=$1',
+        [id, pending ? current : next, pending],
+      );
+      return { uploaded: next, pending, convert: !pending && room.video_type === MKV && complete };
     });
-    await this.clearUploadStaging(result.path);
-    if (result.convert) this.prepareMkv(id);
+    if (result.pending) await this.finalizeUpload(id, version);
+    else if (result.convert) this.prepareMkv(id);
     this.notify(id);
     return { uploaded: result.uploaded };
   }
 
   async media(id: string, secret: unknown, version: number) {
     await this.ready();
-    return this.transaction(async (client) => {
-      const room = await this.room(client, id, this.objects.enabled);
-      await this.member(client, room, secret);
-      this.checkVersion(room, version);
-      if (!room.video_type || !videoReady(room)) throw new NotFoundException('Video is not ready.');
-      return room.video_type === MKV
-        ? this.objects.asset(this.convertedPath(id, room.video_version), 'video/mp4')
-        : this.objects.asset(this.activePath(room), room.video_type);
-    });
+    const authorize = () =>
+      this.readOnlyTransaction(async (client) => {
+        const room = await this.room(client, id);
+        await this.member(client, room, secret);
+        this.checkVersion(room, version);
+        if (!room.video_type || !videoReady(room))
+          throw new NotFoundException('Video is not ready.');
+        return room.video_type === MKV
+          ? { path: this.convertedPath(id, room.video_version), type: 'video/mp4' }
+          : { path: this.activePath(room), type: room.video_type };
+      });
+    const asset = await authorize();
+    return this.objects.asset(asset.path, asset.type, (publish) =>
+      this.withAssetLock(this.objects.key(asset.path), async () => {
+        await authorize();
+        await publish();
+      }),
+    );
   }
 
   async reportBuffering(id: string, secret: unknown, body: Record<string, unknown>) {
@@ -1680,50 +1897,66 @@ export class PartyService implements OnModuleDestroy {
 
   private async cleanup() {
     await this.ready();
-    await this.transaction(async (client) => {
-      const stale = await client.query<{ room_id: string; id: string }>(
-        `SELECT room_id,id FROM party_participants
-         WHERE status='active' AND role <> 'owner'
-           AND last_seen_at < clock_timestamp() - interval '5 minutes'
-         FOR UPDATE SKIP LOCKED`,
+    const ids = await this.readOnlyTransaction(async (client) => {
+      const { rows } = await client.query<{ id: string }>(
+        `SELECT r.id FROM party_rooms r
+         WHERE r.expires_at <= clock_timestamp() OR EXISTS (
+           SELECT 1 FROM party_participants p WHERE p.room_id=r.id
+           AND p.status='active' AND p.role <> 'owner'
+           AND p.last_seen_at < clock_timestamp() - interval '5 minutes'
+         ) ORDER BY r.id`,
       );
-      const staleRooms = [...new Set(stale.rows.map((row) => row.room_id))];
-      for (const participant of stale.rows) {
-        if (this.sfu.enabled) await this.sfu.removeParticipant(participant.room_id, participant.id);
-        await client.query(
-          `UPDATE party_participants SET status='left',left_at=clock_timestamp()
-           WHERE room_id=$1 AND id=$2 AND status='active'`,
-          [participant.room_id, participant.id],
-        );
-      }
-      for (const roomId of staleRooms) {
-        await this.syncMembership(client, roomId);
-        await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [roomId]);
-        this.notify(roomId);
-      }
-      const { rows } = await client.query<Pick<Room, 'id' | 'video_version' | 'active_media_id'>>(
-        'SELECT id, video_version, active_media_id FROM party_rooms WHERE expires_at <= clock_timestamp() FOR UPDATE SKIP LOCKED',
-      );
-      for (const { id, video_version, active_media_id } of rows) {
-        if (this.sfu.enabled) await this.sfu.deleteRoom(id);
-        this.typing.delete(id);
-        // Wait for the process to close, not its database update (which also
-        // takes the room lock), before deleting media.
-        if (this.conversion?.id === id) await this.conversion.stop();
-        const queue = await client.query<{ id: string }>(
-          'SELECT id FROM party_queue WHERE room_id=$1',
-          [id],
-        );
-        for (const film of queue.rows) {
-          await this.queueObjectDelete(client, this.mediaPath(film.id, 0));
-          await rm(this.mediaPath(film.id, 0), { force: true });
-        }
-        await this.queueMediaDelete(client, id, video_version, active_media_id);
-        await this.removeMedia(id, video_version, active_media_id);
-        await client.query('DELETE FROM party_rooms WHERE id=$1', [id]);
-        this.notify(id);
-      }
+      return rows;
     });
+    for (const { id } of ids) {
+      try {
+        const outcome = await this.transaction(async (client) => {
+          // All mutation paths acquire the room before participant rows.
+          const { rows } = await client.query<Room & { expired: boolean }>(
+            'SELECT *, expires_at <= clock_timestamp() AS expired FROM party_rooms WHERE id=$1 FOR UPDATE SKIP LOCKED',
+            [id],
+          );
+          const room = rows[0];
+          if (!room) return;
+          if (room.expired) {
+            if (this.sfu.enabled) await this.sfu.deleteRoom(id);
+            if (this.conversion?.id === id) await this.conversion.stop();
+            const queue = await client.query<{ id: string }>(
+              'SELECT id FROM party_queue WHERE room_id=$1',
+              [id],
+            );
+            for (const film of queue.rows)
+              await this.queueObjectDelete(client, this.mediaPath(film.id, 0));
+            await this.queueMediaDelete(client, id, room.video_version, room.active_media_id);
+            await client.query('DELETE FROM party_rooms WHERE id=$1', [id]);
+            return 'expired' as const;
+          }
+          const stale = await client.query<{ id: string }>(
+            `SELECT id FROM party_participants WHERE room_id=$1
+             AND status='active' AND role <> 'owner'
+             AND last_seen_at < clock_timestamp() - interval '5 minutes'
+             ORDER BY id FOR UPDATE`,
+            [id],
+          );
+          if (!stale.rows.length) return;
+          for (const participant of stale.rows) {
+            if (this.sfu.enabled) await this.sfu.removeParticipant(id, participant.id);
+            await client.query(
+              `UPDATE party_participants SET status='left',left_at=clock_timestamp()
+               WHERE room_id=$1 AND id=$2 AND status='active'`,
+              [id, participant.id],
+            );
+          }
+          await this.syncMembership(client, id);
+          await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
+          return 'changed' as const;
+        });
+        if (outcome === 'expired') this.typing.delete(id);
+        if (outcome) this.notify(id);
+      } catch {
+        this.logger.warn('Room cleanup will be retried');
+      }
+    }
     await this.drainObjectDeletes();
   }
 
@@ -1743,6 +1976,7 @@ export class PartyService implements OnModuleDestroy {
   async onModuleDestroy() {
     this.closing = true;
     clearInterval(this.sweep);
+    clearInterval(this.uploadSweep);
     this.typing.clear();
     const conversion = this.conversion;
     if (conversion) {

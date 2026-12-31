@@ -73,6 +73,7 @@ export function WatchRoom({ id }: { id: string }) {
   const command = useRef(false);
   const completionPending = useRef(false);
   const uploadLock = useRef(false);
+  const uploadAbort = useRef<AbortController | null>(null);
   const typingActive = useRef(false);
   const typingLastSent = useRef(0);
   const typingTimer = useRef<number | null>(null);
@@ -306,6 +307,7 @@ export function WatchRoom({ id }: { id: string }) {
     return () => window.clearInterval(timer);
   }, [connected, synchronize]);
   useEffect(() => () => stopTyping(), [stopTyping]);
+  useEffect(() => () => uploadAbort.current?.abort(), []);
 
   const lastChat = snapshot?.chat.at(-1)?.id;
   const typingNames = snapshot
@@ -342,18 +344,25 @@ export function WatchRoom({ id }: { id: string }) {
   async function upload(file: File) {
     if (uploadLock.current || queueLock.current) return;
     uploadLock.current = true;
+    const controller = new AbortController();
+    uploadAbort.current = controller;
     setUploading(true);
     setError('');
     try {
       const type = videoType(file.name);
       if (!type || file.size < 1 || file.size > 5 * 1024 ** 3)
         throw new Error('Choose an MP4, WebM or MKV file up to 5 GiB.');
-      const state = await api<Snapshot>(`${path}/video`, 'POST', {
-        name: file.name,
-        size: file.size,
-        type,
-        fingerprint: await videoFingerprint(file),
-      });
+      const state = await api<Snapshot>(
+        `${path}/video`,
+        'POST',
+        {
+          name: file.name,
+          size: file.size,
+          type,
+          fingerprint: await videoFingerprint(file),
+        },
+        controller.signal,
+      );
       accept(state);
       if (!state.video) throw new Error('Video reservation is missing.');
       const version = state.video.version;
@@ -365,6 +374,7 @@ export function WatchRoom({ id }: { id: string }) {
           method: 'PUT',
           headers: { 'Content-Type': 'application/octet-stream' },
           body: chunk,
+          signal: controller.signal,
         });
         if (!response.ok) throw new Error('Upload interrupted. Select the same file to resume.');
         const result = (await response.json()) as { uploaded: number };
@@ -372,12 +382,37 @@ export function WatchRoom({ id }: { id: string }) {
         offset = result.uploaded;
         setProgress(offset / file.size);
       }
-      accept(await api<Snapshot>(path));
+      accept(await api<Snapshot>(path, 'GET', undefined, controller.signal));
+    } catch (error) {
+      if (!controller.signal.aborted) report(error);
+    } finally {
+      if (uploadAbort.current === controller) uploadAbort.current = null;
+      uploadLock.current = false;
+      setUploading(false);
+    }
+  }
+
+  async function cancelUpload() {
+    const state = current.current;
+    if (
+      !state?.permissions.manageMedia ||
+      !state.video ||
+      state.video.ready ||
+      state.video.uploaded >= state.video.size ||
+      busy
+    )
+      return;
+    if (!window.confirm('Cancel the current upload and remove its partial file?')) return;
+    uploadAbort.current?.abort();
+    setBusy(true);
+    setError('');
+    try {
+      accept(await api<Snapshot>(`${path}/video?v=${state.video.version}`, 'DELETE'));
+      setProgress(0);
     } catch (error) {
       report(error);
     } finally {
-      uploadLock.current = false;
-      setUploading(false);
+      setBusy(false);
     }
   }
 
@@ -421,7 +456,7 @@ export function WatchRoom({ id }: { id: string }) {
           accept(
             await api<Snapshot>(`${path}/queue/select`, 'POST', {
               id: first.id,
-              version: 0,
+              version: state.videoVersion ?? 0,
             }),
           );
         }
@@ -459,7 +494,7 @@ export function WatchRoom({ id }: { id: string }) {
         accept(
           await api<Snapshot>(`${path}/queue/select`, 'POST', {
             id: filmId,
-            version: state.video?.version ?? 0,
+            version: state.video?.version ?? state.videoVersion ?? 0,
           }),
         );
       } else if (action === 'move') {
@@ -837,6 +872,16 @@ export function WatchRoom({ id }: { id: string }) {
 
       <div className={styles.roomGrid}>
         <section ref={playerSection} className={styles.cinema} aria-label="Cinema screen">
+          {host && snapshot.video && !ready && snapshot.video.uploaded < snapshot.video.size && (
+            <button
+              type="button"
+              className={styles.secondary}
+              disabled={!connected || busy}
+              onClick={() => void cancelUpload()}
+            >
+              Cancel upload
+            </button>
+          )}
           {ready ? (
             <AdaptiveCinemaPlayer
               key={`${id}:${snapshot.video?.version}`}
