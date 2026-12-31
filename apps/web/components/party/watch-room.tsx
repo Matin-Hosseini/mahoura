@@ -26,6 +26,7 @@ import {
 import styles from './party.module.css';
 import { followRoom } from './room-stream';
 import { observeBuffering, playbackPlan } from './playback-sync';
+import { RoomClock } from './room-clock';
 import { AdaptiveCinemaPlayer } from './adaptive-cinema-player';
 import { Playlist } from './playlist';
 import { CallPanel } from './call-panel';
@@ -57,7 +58,7 @@ export function WatchRoom({ id }: { id: string }) {
   const playerSection = useRef<HTMLElement>(null);
   const playlistSection = useRef<HTMLDivElement>(null);
   const chatSection = useRef<HTMLElement>(null);
-  const [autoNext, setAutoNext] = useState(true);
+  const [autoNextBusy, setAutoNextBusy] = useState(false);
   const [queueUploading, setQueueUploading] = useState('');
   const [queueBusy, setQueueBusy] = useState(false);
   const queueLock = useRef(false);
@@ -67,6 +68,7 @@ export function WatchRoom({ id }: { id: string }) {
   const video = useRef<HTMLVideoElement>(null);
   const current = useRef<Snapshot | null>(null);
   const received = useRef(0);
+  const clock = useRef(new RoomClock());
   const live = useRef(false);
   const realign = useRef(true);
   const bufferQueue = useRef(Promise.resolve());
@@ -83,7 +85,9 @@ export function WatchRoom({ id }: { id: string }) {
   const accept = useCallback((value: Snapshot) => {
     if (
       current.current &&
-      (value.revision < current.current.revision || value.serverNow < current.current.serverNow)
+      (value.revision < current.current.revision ||
+        (value.revision === current.current.revision &&
+          value.serverNow < current.current.serverNow))
     )
       return false;
     const previous = current.current?.playback;
@@ -184,6 +188,7 @@ export function WatchRoom({ id }: { id: string }) {
       connection(online) {
         live.current = online;
         if (!online) {
+          clock.current.reset();
           realign.current = true;
           const element = video.current;
           if (element) {
@@ -201,10 +206,41 @@ export function WatchRoom({ id }: { id: string }) {
     });
   }, [joined, path, accept]);
 
+  useEffect(() => {
+    if (!connected) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let initial = 3;
+    async function sample() {
+      const sent = performance.now();
+      try {
+        const response = await api<{ serverReceived?: number; serverNow: number }>(
+          `${path}/clock`,
+          'GET',
+          undefined,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
+        );
+        if (!controller.signal.aborted)
+          clock.current.add(sent, performance.now(), response.serverNow, response.serverReceived);
+      } catch {
+        // The latest SSE snapshot remains the fallback if clock probes fail.
+      } finally {
+        if (!controller.signal.aborted)
+          timer = window.setTimeout(() => void sample(), --initial > 0 ? 250 : 15_000);
+      }
+    }
+    void sample();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [connected, path]);
+
   const version = snapshot?.video?.version;
   const revision = snapshot?.playback.revision;
   const playing = snapshot?.playback.playing;
   const holdUntil = snapshot?.playback.buffering?.length ? snapshot.playback.changedAt : undefined;
+  const startAt = snapshot?.playback.playing ? snapshot.playback.changedAt : undefined;
   const waitingForMe = !!snapshot?.playback.buffering?.includes(snapshot.participantId);
   const groupPlayback = (snapshot?.participants.length ?? 0) > 1;
   useEffect(() => {
@@ -277,7 +313,8 @@ export function WatchRoom({ id }: { id: string }) {
       )
     )
       return;
-    const now = state.serverNow + performance.now() - received.current;
+    const localNow = performance.now();
+    const now = clock.current.now(localNow, state.serverNow + localNow - received.current);
     const plan = playbackPlan(state.playback, now, element, realign.current);
     realign.current = false;
     if (!plan.play && !element.paused) element.pause();
@@ -290,20 +327,20 @@ export function WatchRoom({ id }: { id: string }) {
   }, [snapshot, connected, synchronize]);
   useEffect(() => {
     const state = current.current;
-    if (!connected || !holdUntil || !state) return;
-    const remaining = holdUntil - state.serverNow - (performance.now() - received.current);
-    const timeout = window.setTimeout(
-      () => {
-        setExpiredHold(holdUntil);
-        synchronize();
-      },
-      Math.max(0, remaining),
-    );
+    if (!connected || startAt === undefined || !state) return;
+    const localNow = performance.now();
+    const now = clock.current.now(localNow, state.serverNow + localNow - received.current);
+    const remaining = startAt - now;
+    if (remaining <= 0) return;
+    const timeout = window.setTimeout(() => {
+      if (holdUntil === startAt) setExpiredHold(startAt);
+      synchronize();
+    }, remaining);
     return () => window.clearTimeout(timeout);
-  }, [connected, holdUntil, synchronize]);
+  }, [connected, holdUntil, startAt, synchronize]);
   useEffect(() => {
     if (!connected) return;
-    const timer = window.setInterval(synchronize, 500);
+    const timer = window.setInterval(synchronize, 200);
     return () => window.clearInterval(timer);
   }, [connected, synchronize]);
   useEffect(() => () => stopTyping(), [stopTyping]);
@@ -537,11 +574,12 @@ export function WatchRoom({ id }: { id: string }) {
     setBusy(true);
     setError('');
     const next = Math.max(0, Math.min(element.duration || 0, at ?? element.currentTime));
-    // Start play inside the click gesture; revert to the authoritative state on failure.
+    // A user gesture can unlock autoplay, but the authoritative scheduled
+    // anchor controls actual start. Pause locally until the command settles.
     if (at !== undefined) element.currentTime = next;
     element.playbackRate = 1;
-    if (playing) startLocal(element);
-    else element.pause();
+    if (playing && element.paused) startLocal(element);
+    element.pause();
     try {
       const updated = await api<Snapshot>(
         `${path}/playback`,
@@ -550,28 +588,13 @@ export function WatchRoom({ id }: { id: string }) {
           playing,
           position: next,
           completed,
+          scheduled: playing,
           version,
           expectedPlaybackRevision: state.playback.revision,
         },
         AbortSignal.timeout(8000),
       );
       accept(updated);
-      const first = updated.queue?.[0];
-      if (
-        completed &&
-        state.permissions.manageMedia &&
-        autoNext &&
-        first &&
-        first.uploaded === first.size
-      ) {
-        accept(
-          await api<Snapshot>(`${path}/queue/select`, 'POST', {
-            id: first.id,
-            version,
-            onlyIfCompleted: true,
-          }),
-        );
-      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         try {
@@ -585,6 +608,7 @@ export function WatchRoom({ id }: { id: string }) {
       }
     } finally {
       command.current = false;
+      realign.current = true;
       setBusy(false);
       const shouldComplete = completionPending.current;
       completionPending.current = false;
@@ -596,6 +620,19 @@ export function WatchRoom({ id }: { id: string }) {
       )
         void control(false, undefined, true);
       else synchronize();
+    }
+  }
+
+  async function changeAutoNext(enabled: boolean) {
+    if (!current.current?.permissions.manageMedia || !live.current || autoNextBusy) return;
+    setAutoNextBusy(true);
+    setError('');
+    try {
+      accept(await api<Snapshot>(`${path}/playback/auto-next`, 'PATCH', { enabled }));
+    } catch (reason) {
+      report(reason);
+    } finally {
+      setAutoNextBusy(false);
     }
   }
 
@@ -893,6 +930,7 @@ export function WatchRoom({ id }: { id: string }) {
               version={snapshot.video?.version ?? 0}
               onPrepared={accept}
               host={host}
+              serverCompletes={typeof snapshot.video?.duration === 'number'}
               playing={snapshot.playback.playing}
               disabled={busy || queueBusy || !connected}
               connected={connected}
@@ -1061,8 +1099,9 @@ export function WatchRoom({ id }: { id: string }) {
                 uploading={uploading}
                 queueUploading={queueUploading}
                 canSelect={canSelect}
-                autoNext={autoNext}
-                onAutoNext={setAutoNext}
+                autoNext={snapshot.autoNext ?? true}
+                onAutoNext={(enabled) => void changeAutoNext(enabled)}
+                autoNextBusy={autoNextBusy}
                 onAdd={(files) => {
                   void enqueue(files);
                 }}

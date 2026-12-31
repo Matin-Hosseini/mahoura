@@ -19,6 +19,7 @@ import Redis from 'ioredis';
 import { bufferTransition, waitingParticipants } from './party.buffering';
 import { PARTY_SCHEMA } from './party.schema';
 import { startMkvConversion } from './party.media';
+import { playbackDue, playLeadMs, probeMediaDuration } from './party.playback';
 import { hlsAsset, startHlsPreparation, type HlsStatus } from './party.hls';
 import { PartyObjectStorage } from './party.storage';
 import { PartyTyping } from './party.typing';
@@ -67,6 +68,9 @@ type Room = {
   video_version: number;
   playback_revision: number;
   video_completed: boolean;
+  auto_next: boolean;
+  video_duration: number | null;
+  duration_checked: boolean;
   upload_pending: boolean;
   video_size: string;
   uploaded: string;
@@ -123,6 +127,8 @@ type QueueFilm = {
   size: string;
   uploaded: string;
   upload_pending: boolean;
+  duration: number | null;
+  duration_checked: boolean;
 };
 const MKV = 'video/x-matroska';
 const videoReady = (room: Room) =>
@@ -155,6 +161,11 @@ export class PartyService implements OnModuleDestroy {
   private readonly typing = new PartyTyping((id) => this.notify(id));
   private readonly sweep?: ReturnType<typeof setInterval>;
   private readonly uploadSweep?: ReturnType<typeof setInterval>;
+  private readonly playbackTimer?: ReturnType<typeof setInterval>;
+  private readonly durationTimer?: ReturnType<typeof setInterval>;
+  private playbackWork?: Promise<void>;
+  private playbackRetryAt = 0;
+  private durationWork?: Promise<void>;
   private uploadSweepRunning = false;
   private deletionSweep?: Promise<void>;
   private closing = false;
@@ -190,6 +201,27 @@ export class PartyService implements OnModuleDestroy {
         void this.recoverUploads();
       }, 5000);
       this.uploadSweep.unref();
+      this.playbackTimer = setInterval(() => {
+        if (this.closing || this.playbackWork || Date.now() < this.playbackRetryAt) return;
+        this.playbackWork = this.advanceFinishedRooms()
+          .catch(() => {
+            this.playbackRetryAt = Date.now() + 5000;
+            this.logger.warn('Playback completion sweep failed');
+          })
+          .finally(() => {
+            this.playbackWork = undefined;
+          });
+      }, 500);
+      this.playbackTimer.unref();
+      this.durationTimer = setInterval(() => {
+        if (this.closing || this.durationWork) return;
+        this.durationWork = this.recoverDuration()
+          .catch(() => this.logger.warn('Media duration probe will be retried'))
+          .finally(() => {
+            this.durationWork = undefined;
+          });
+      }, 5000);
+      this.durationTimer.unref();
     }
     const { REDIS_HOST, REDIS_PASSWORD } = process.env;
     if (REDIS_HOST && REDIS_PASSWORD) {
@@ -416,6 +448,9 @@ export class PartyService implements OnModuleDestroy {
         return films[0]?.type;
       });
       if (!candidate) return;
+      // Probe the local staged file before it is removed, not while holding a room lock.
+      const duration = candidate === MKV ? null : await probeMediaDuration(path, candidate);
+      const durationChecked = candidate !== MKV;
       await this.objects.publish(path, candidate);
       const committed = await this.transaction(async (client) => {
         const { rows } = await client.query<Room>(
@@ -426,16 +461,18 @@ export class PartyService implements OnModuleDestroy {
         if (!room) return false;
         if (filmId) {
           const result = await client.query(
-            'UPDATE party_queue SET uploaded=size, upload_pending=false WHERE room_id=$1 AND id=$2 AND upload_pending',
-            [id, filmId],
+            `UPDATE party_queue SET uploaded=size, upload_pending=false,
+             duration=$3, duration_checked=$4 WHERE room_id=$1 AND id=$2 AND upload_pending`,
+            [id, filmId, duration, durationChecked],
           );
           if (!result.rowCount) return false;
         } else {
           if (room.video_version !== version || !room.upload_pending || room.active_media_id)
             return false;
           await client.query(
-            'UPDATE party_rooms SET uploaded=video_size, upload_pending=false WHERE id=$1',
-            [id],
+            `UPDATE party_rooms SET uploaded=video_size, upload_pending=false,
+             video_duration=$2, duration_checked=$3 WHERE id=$1`,
+            [id, duration, durationChecked],
           );
         }
         await client.query('UPDATE party_rooms SET revision=revision+1 WHERE id=$1', [id]);
@@ -779,13 +816,16 @@ export class PartyService implements OnModuleDestroy {
             );
             return rows[0]?.video_version === version;
           });
+          const duration =
+            stillCurrent && success ? await probeMediaDuration(output, 'video/mp4') : null;
           if (stillCurrent && success) await this.objects.publish(output, 'video/mp4');
           else await rm(output, { force: true });
           await this.transaction(async (client) => {
             const result = await client.query(
-              `UPDATE party_rooms SET video_conversion=$3, revision=revision+1
+              `UPDATE party_rooms SET video_conversion=$3, video_duration=$4,
+               duration_checked=true, revision=revision+1
                WHERE id=$1 AND video_version=$2 AND expires_at > clock_timestamp()`,
-              [id, version, success ? 'ready' : 'failed'],
+              [id, version, success ? 'ready' : 'failed', duration],
             );
             if (!result.rowCount) await this.queueObjectDelete(client, output);
           });
@@ -1058,6 +1098,7 @@ export class PartyService implements OnModuleDestroy {
         guestName: room.guest_name,
         revision: room.revision,
         videoVersion: room.video_version,
+        autoNext: room.auto_next,
         expiresAt: room.expires_at.toISOString(),
         serverNow: now.rows[0].now.getTime(),
         invite: availableInvite.rowCount ? initialInvite : undefined,
@@ -1066,6 +1107,7 @@ export class PartyService implements OnModuleDestroy {
               name: room.video_name,
               version: room.video_version,
               completed: room.video_completed,
+              duration: room.video_duration,
               size: Number(room.video_size),
               uploaded: Number(room.uploaded),
               ready: videoReady(room),
@@ -1271,6 +1313,148 @@ export class PartyService implements OnModuleDestroy {
     return this.snapshot(id, secret);
   }
 
+  // Caller already owns the room lock. Promotion and completion are atomic.
+  private async activateQueued(client: PoolClient, room: Room, film: QueueFilm) {
+    await client.query(
+      `UPDATE party_rooms SET active_media_id=$2, video_name=$3, video_type=$4,
+        video_fingerprint=$5, video_size=$6, uploaded=$6, upload_pending=false, video_conversion=NULL,
+        video_duration=$7, duration_checked=$8, hls_status=NULL, hls_version=NULL,
+        video_completed=false, video_version=video_version+1, playing=false, position=0,
+        buffering_ids='{}', buffer_again_at=NULL, changed_at=clock_timestamp(), revision=revision+1,
+        playback_revision=playback_revision+1 WHERE id=$1`,
+      [
+        room.id,
+        film.id,
+        film.name,
+        film.type,
+        film.fingerprint,
+        film.size,
+        film.type === MKV ? null : film.duration,
+        film.type !== MKV && film.duration_checked,
+      ],
+    );
+    await client.query('DELETE FROM party_queue WHERE id=$1', [film.id]);
+    if (room.video_name)
+      await this.queueMediaDelete(client, room.id, room.video_version, room.active_media_id);
+  }
+
+  private async finishPlayback(client: PoolClient, room: Room, position: number) {
+    if (room.auto_next) {
+      const { rows } = await client.query<QueueFilm>(
+        'SELECT * FROM party_queue WHERE room_id=$1 ORDER BY ordinal LIMIT 1',
+        [room.id],
+      );
+      const next = rows[0];
+      if (next && next.uploaded === next.size && !next.upload_pending) {
+        await this.activateQueued(client, room, next);
+        return;
+      }
+    }
+    await client.query(
+      `UPDATE party_rooms SET playing=false, position=$2, video_completed=true,
+       buffering_ids='{}', buffer_again_at=NULL, changed_at=clock_timestamp(),
+       revision=revision+1, playback_revision=playback_revision+1 WHERE id=$1`,
+      [room.id, position],
+    );
+  }
+
+  private async advanceFinishedRooms() {
+    await this.ready();
+    const changed = await this.transaction(async (client) => {
+      const { rows } = await client.query<Room>(
+        `SELECT * FROM party_rooms
+         WHERE playing AND NOT video_completed AND video_duration IS NOT NULL
+           AND expires_at > clock_timestamp() AND changed_at <= clock_timestamp()
+           AND position + EXTRACT(EPOCH FROM clock_timestamp() - changed_at) >= video_duration
+         ORDER BY id FOR UPDATE SKIP LOCKED`,
+      );
+      if (!rows.length) return [];
+      const { rows: times } = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+      const ids: string[] = [];
+      for (const room of rows) {
+        const duration = room.video_duration;
+        if (duration === null || !videoReady(room) || !playbackDue(room, times[0].now.getTime()))
+          continue;
+        await this.finishPlayback(client, room, duration);
+        ids.push(room.id);
+      }
+      return ids;
+    });
+    for (const id of changed) this.notify(id);
+    if (changed.length) void this.drainObjectDeletes();
+  }
+
+  // Existing media and local-file uploads may not have been probed at publication.
+  // Limit recovery to one asset at a time; FFprobe and S3 downloads stay outside SQL transactions.
+  private async recoverDuration() {
+    await this.ready();
+    const room = await this.readOnlyTransaction(async (client) => {
+      const { rows } = await client.query<Room>(
+        `SELECT * FROM party_rooms WHERE video_name IS NOT NULL AND NOT duration_checked
+         AND video_size=uploaded AND NOT upload_pending
+         AND (video_type <> $1 OR video_conversion='ready')
+         AND expires_at > clock_timestamp() ORDER BY id LIMIT 1`,
+        [MKV],
+      );
+      return rows[0];
+    });
+    if (!room || this.closing) return;
+    const type = room.video_type === MKV ? 'video/mp4' : room.video_type;
+    if (!type) return;
+    const path =
+      room.video_type === MKV
+        ? this.convertedPath(room.id, room.video_version)
+        : this.activePath(room);
+    await this.withAssetLock(this.objects.key(path), async () => {
+      const input = await this.objects.encoderInput(path);
+      try {
+        const duration = await probeMediaDuration(input.path, type);
+        const changed = await this.transaction(async (client) => {
+          const result = await client.query(
+            `UPDATE party_rooms SET video_duration=$3, duration_checked=true, revision=revision+1
+             WHERE id=$1 AND video_version=$2 AND NOT duration_checked
+               AND expires_at > clock_timestamp()`,
+            [room.id, room.video_version, duration],
+          );
+          return !!result.rowCount;
+        });
+        if (changed) this.notify(room.id);
+      } finally {
+        await input.release();
+      }
+    });
+  }
+
+  async clock(id: string, secret: unknown) {
+    await this.ready();
+    return this.readOnlyTransaction(async (client) => {
+      const received = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+      const room = await this.room(client, id);
+      await this.member(client, room, secret);
+      const { rows } = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+      return {
+        serverReceived: received.rows[0].now.getTime(),
+        serverNow: rows[0].now.getTime(),
+      };
+    });
+  }
+
+  async setAutoNext(id: string, secret: unknown, value: unknown) {
+    if (typeof value !== 'boolean') throw new BadRequestException('Invalid auto-next setting.');
+    await this.ready();
+    await this.transaction(async (client) => {
+      const room = await this.room(client, id, true);
+      this.requireManager(await this.member(client, room, secret));
+      if (room.auto_next === value) return;
+      await client.query('UPDATE party_rooms SET auto_next=$2, revision=revision+1 WHERE id=$1', [
+        id,
+        value,
+      ]);
+    });
+    this.notify(id);
+    return this.snapshot(id, secret);
+  }
+
   async selectQueued(id: string, secret: unknown, body: Record<string, unknown>) {
     const filmId = body.id;
     if (typeof filmId !== 'string' || !validId(filmId))
@@ -1295,17 +1479,7 @@ export class PartyService implements OnModuleDestroy {
       const film = rows[0];
       if (!film) throw new NotFoundException('Film not found.');
       if (film.size !== film.uploaded) throw new ConflictException('This film is still uploading.');
-      await client.query(
-        `UPDATE party_rooms SET active_media_id=$2, video_name=$3, video_type=$4,
-          video_fingerprint=$5, video_size=$6, uploaded=$6, video_conversion=NULL,
-          video_completed=false, video_version=video_version+1, playing=false, position=0,
-          buffering_ids='{}', buffer_again_at=NULL, changed_at=clock_timestamp(), revision=revision+1,
-          playback_revision=playback_revision+1 WHERE id=$1`,
-        [id, film.id, film.name, film.type, film.fingerprint, film.size],
-      );
-      await client.query('DELETE FROM party_queue WHERE id=$1', [film.id]);
-      if (room.video_name)
-        await this.queueMediaDelete(client, id, room.video_version, room.active_media_id);
+      await this.activateQueued(client, room, film);
     });
     void this.drainObjectDeletes();
     this.notify(id);
@@ -1344,6 +1518,7 @@ export class PartyService implements OnModuleDestroy {
         `UPDATE party_rooms
          SET video_name=$2, video_size=$3, video_type=$4, video_fingerprint=$5,
              uploaded=0, upload_pending=false, video_conversion=NULL, video_completed=false, active_media_id=NULL,
+             video_duration=NULL, duration_checked=false, hls_status=NULL, hls_version=NULL,
              video_version=video_version+1, playing=false, position=0,
              buffering_ids='{}', buffer_again_at=NULL, changed_at=clock_timestamp(), revision=revision+1,
              playback_revision=playback_revision+1
@@ -1372,6 +1547,7 @@ export class PartyService implements OnModuleDestroy {
         `UPDATE party_rooms SET active_media_id=NULL, video_name=NULL, video_type=NULL,
          video_fingerprint=NULL, video_size=0, uploaded=0, upload_pending=false,
          video_conversion=NULL, video_completed=false, hls_status=NULL, hls_version=NULL,
+         video_duration=NULL, duration_checked=false,
          video_version=video_version+1, playing=false, position=0, buffering_ids='{}',
          buffer_again_at=NULL, changed_at=clock_timestamp(), revision=revision+1,
          playback_revision=playback_revision+1 WHERE id=$1`,
@@ -1474,28 +1650,50 @@ export class PartyService implements OnModuleDestroy {
     const state = playback(body.position, body.playing);
     const expectedPlaybackRevision = integer(body.expectedPlaybackRevision, 0, 2_147_483_647);
     const completed = body.completed ?? false;
-    if (typeof completed !== 'boolean' || (completed && state.playing))
+    const scheduled = body.scheduled ?? false;
+    if (
+      typeof completed !== 'boolean' ||
+      typeof scheduled !== 'boolean' ||
+      (completed && state.playing)
+    )
       throw new BadRequestException('Invalid video completion state.');
     await this.ready();
     await this.transaction(async (client) => {
       const room = await this.room(client, id, true);
-      await this.member(client, room, secret);
+      const member = await this.member(client, room, secret);
       this.checkVersion(room, integer(body.version, 0, 2_147_483_647));
       if (!videoReady(room)) throw new ConflictException('Video is not ready.');
       if (expectedPlaybackRevision !== room.playback_revision)
         throw new ConflictException('Playback changed elsewhere. Refresh and try again.');
+      if (completed) {
+        this.requireManager(member);
+        const { rows } = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+        if (room.video_duration !== null && !playbackDue(room, rows[0].now.getTime()))
+          throw new ConflictException('The server timeline has not reached the end of the film.');
+        await this.finishPlayback(client, room, room.video_duration ?? state.position);
+        return;
+      }
+      const position = Math.min(state.position, room.video_duration ?? state.position);
       const updated = await client.query(
         `UPDATE party_rooms
          SET position=$2, playing=$3,
-             video_completed=$4,
-             buffering_ids='{}', buffer_again_at=NULL, changed_at=clock_timestamp(), revision=revision+1,
-             playback_revision=playback_revision+1
+             video_completed=false,
+             buffering_ids='{}', buffer_again_at=NULL,
+             changed_at=clock_timestamp() + $4::integer * interval '1 millisecond',
+             revision=revision+1, playback_revision=playback_revision+1
          WHERE id=$1 AND playback_revision=$5`,
-        [id, state.position, state.playing, completed, expectedPlaybackRevision],
+        [
+          id,
+          position,
+          state.playing,
+          state.playing && scheduled ? playLeadMs : 0,
+          expectedPlaybackRevision,
+        ],
       );
       if (updated.rowCount !== 1)
         throw new ConflictException('Playback changed elsewhere. Refresh and try again.');
     });
+    if (completed) void this.drainObjectDeletes();
     this.notify(id);
     return this.snapshot(id, secret);
   }
@@ -1977,6 +2175,9 @@ export class PartyService implements OnModuleDestroy {
     this.closing = true;
     clearInterval(this.sweep);
     clearInterval(this.uploadSweep);
+    clearInterval(this.playbackTimer);
+    clearInterval(this.durationTimer);
+    await Promise.all([this.playbackWork, this.durationWork]);
     this.typing.clear();
     const conversion = this.conversion;
     if (conversion) {

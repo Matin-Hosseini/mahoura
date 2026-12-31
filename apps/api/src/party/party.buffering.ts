@@ -18,6 +18,9 @@ export function waitingParticipants(room: RoomClock, now: number) {
 export function bufferTransition(room: RoomClock, now: number, id: string, waiting: boolean) {
   const ids = waitingParticipants(room, now);
   if (!room.playing || ids.includes(id) === waiting) return null;
+  // A scheduled start is not a buffering hold. A stale waiting event must not
+  // replace the planned future anchor before playback has begun.
+  if (!ids.length && now < room.changed_at.getTime()) return null;
   if (waiting && !ids.length) {
     if (room.buffer_again_at && room.buffer_again_at.getTime() > now) return null;
     const elapsed = Math.max(0, now - room.changed_at.getTime()) / 1000;

@@ -26,6 +26,31 @@ describe('local playback alignment', () => {
     });
   });
 
+  it('waits for a scheduled start without buffering participants', () => {
+    const scheduled = { ...running, changedAt: 3000 };
+    expect(playbackPlan(scheduled, 2900, player, false)).toMatchObject({
+      play: false,
+      target: 9,
+    });
+    expect(playbackPlan(scheduled, 3100, player, false)).toMatchObject({
+      play: true,
+      target: 9.1,
+    });
+  });
+
+  it('uses hysteresis and bounds proportional correction', () => {
+    expect(
+      playbackPlan(running, 2000, { ...player, currentTime: 9.86, playbackRate: 1 }, false).rate,
+    ).toBe(1);
+    expect(
+      playbackPlan(running, 2000, { ...player, currentTime: 9.86, playbackRate: 1.04 }, false).rate,
+    ).toBe(1.02);
+    expect(
+      playbackPlan(running, 2000, { ...player, currentTime: 9.96, playbackRate: 1.02 }, false).rate,
+    ).toBe(1);
+    expect(playbackPlan(running, 2000, { ...player, currentTime: 9 }, false).rate).toBe(1.08);
+  });
+
   it('resumes at the shared deadline even if the release notification never arrives', () => {
     const held = { ...running, buffering: ['viewer'], changedAt: 12000 };
     expect(playbackPlan(held, 10000, player, false)).toMatchObject({ play: false, target: 9 });

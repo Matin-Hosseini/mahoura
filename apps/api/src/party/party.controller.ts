@@ -71,6 +71,18 @@ export class PartyController {
     return this.party.snapshot(id, credential(req, id));
   }
 
+  @Get(':id/clock')
+  @Header('Cache-Control', 'no-store')
+  clock(@Param('id') id: string, @Req() req: Request) {
+    return this.party.clock(id, credential(req, id));
+  }
+
+  @Patch(':id/playback/auto-next')
+  @Header('Cache-Control', 'no-store')
+  setAutoNext(@Param('id') id: string, @Req() req: Request, @Body() body: Record<string, unknown>) {
+    return this.party.setAutoNext(id, credential(req, id), body?.enabled);
+  }
+
   @Get(':id/events')
   async events(@Param('id') id: string, @Req() req: Request, @Res() res: Response) {
     const secret = credential(req, id);
