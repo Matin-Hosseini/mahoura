@@ -65,6 +65,7 @@ services:
       REDIS_PASSWORD: ${PROD_REDIS_PASSWORD:?Run node scripts/init-docker-env.mjs first}
       PARTY_MEDIA_DIR: /var/lib/mahoura/media
       PARTY_MEDIA_WORKER_MODE: external
+      PARTY_MEDIA_WORKER_URL: http://media-worker:3002
       PARTY_CREATE_KEY: ${PARTY_CREATE_KEY:-}
       PARTY_S3_ENDPOINT: http://minio:9000
       PARTY_S3_BUCKET: mahoura-media
@@ -85,6 +86,8 @@ services:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
+      media-worker:
+        condition: service_healthy
     volumes:
       - media_data:/var/lib/mahoura/media
     networks: [app, data]
@@ -133,6 +136,17 @@ services:
     volumes:
       - media_data:/var/lib/mahoura/media
     networks: [data]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch("http://127.0.0.1:3002/health/ready",{signal:AbortSignal.timeout(6000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
+      interval: 10s
+      timeout: 7s
+      retries: 6
+      start_period: 30s
 
   minio:
     image: ${MINIO_IMAGE:-mahoura-minio:community-2025-10-15}

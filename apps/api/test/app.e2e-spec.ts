@@ -28,7 +28,10 @@ describe('AppController (e2e)', () => {
   });
 
   it('/health/ready (GET) when both stores are up', () => {
-    const result: Readiness = { status: 'ok', checks: { postgres: 'up', redis: 'up' } };
+    const result: Readiness = {
+      status: 'ok',
+      checks: { postgres: 'up', redis: 'up', storage: 'up', worker: 'up' },
+    };
     check.mockResolvedValue(result);
     return request(app.getHttpServer()).get('/health/ready').expect(200, result);
   });
@@ -36,7 +39,7 @@ describe('AppController (e2e)', () => {
   it('/health/ready (GET) when Redis is down', () => {
     const result: Readiness = {
       status: 'unavailable',
-      checks: { postgres: 'up', redis: 'down' },
+      checks: { postgres: 'up', redis: 'down', storage: 'up', worker: 'down' },
     };
     check.mockResolvedValue(result);
     return request(app.getHttpServer()).get('/health/ready').expect(503, result);

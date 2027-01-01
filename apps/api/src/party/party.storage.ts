@@ -4,13 +4,14 @@ import {
   DeleteObjectsCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  HeadBucketCommand,
   ListObjectsV2Command,
   S3Client,
   S3ServiceException,
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { constants, createReadStream, createWriteStream } from 'node:fs';
+import { access, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -73,6 +74,22 @@ export class PartyObjectStorage {
 
   get enabled() {
     return !!this.config;
+  }
+
+  // Probe the actual configured bucket with application credentials, and check
+  // the local staging directory even when S3 is enabled. No writes to the bucket.
+  async healthy(): Promise<boolean> {
+    try {
+      await mkdir(this.directory, { recursive: true, mode: 0o700 });
+      await access(this.directory, constants.R_OK | constants.W_OK);
+      if (this.config)
+        await this.config.client.send(new HeadBucketCommand({ Bucket: this.config.bucket }), {
+          abortSignal: AbortSignal.timeout(2000),
+        });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   key(path: string) {

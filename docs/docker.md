@@ -168,7 +168,7 @@ Cloudflare Quick Tunnels are not used here because Cloudflare documents that the
 
 ## Health and smoke tests
 
-`/health/live` reports API process liveness. `/health/ready` executes authenticated PostgreSQL `SELECT 1` and Redis `PING`, returns 200 only if both are reachable, otherwise 503 with dependency statuses. Next.js `/api/health` calls the API over Docker networking and returns 200 or 503 without revealing internal addresses. The ordinary unit and API E2E suite overrides the dependency checker; the smoke script exercises real services.
+`/health/live` reports API process liveness. `/health/ready` checks PostgreSQL, Redis, media storage and the external media worker; it returns 200 only if all required dependencies are reachable, otherwise 503 with dependency statuses. Next.js `/api/health` calls the API over Docker networking and returns 200 or 503 without revealing internal addresses. The ordinary unit and API E2E suite overrides the dependency checker; the smoke script exercises real services.
 
 ```powershell
 node scripts/docker-smoke.mjs dev
@@ -177,7 +177,7 @@ pnpm docker:prod:smoke
 node scripts/docker-smoke.mjs both
 ```
 
-The `both` mode also writes a temporary table and expiring Redis key to development, verifies both are absent from production, and cleans them up. CI runs both stacks alongside each other, verifies the published database ports, then exercises a development Redis outage and recreates the development data containers to verify persistence while production remains available. Use the optional `--exercise-dev-recovery` flag only in a disposable development stack. To test HMR manually, edit an existing visible web heading and an API response, verify both change without rebuilding, and revert the edits. To test dependency outages safely, stop Redis in **development**, verify API readiness becomes 503 while liveness stays 200, restart Redis, and wait for readiness to recover.
+The `both` mode also writes a temporary table and expiring Redis key to development, verifies both are absent from production, and cleans them up. CI runs both stacks alongside each other, verifies the published database ports, then exercises development MinIO and Redis outages and recreates the development data containers to verify persistence while production remains available. Use the optional `--exercise-dev-recovery` flag only in a disposable development stack. To test HMR manually, edit an existing visible web heading and an API response, verify both change without rebuilding, and revert the edits. To test dependency outages safely, stop Redis in **development**, verify API readiness becomes 503 while liveness stays 200, restart Redis, and wait for readiness to recover.
 
 ## Shutdown, persistence and backup
 

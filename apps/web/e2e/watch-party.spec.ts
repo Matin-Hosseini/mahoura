@@ -38,6 +38,37 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
     await expect(host.locator('video')).toBeVisible();
     await expect(guest.locator('video')).toBeVisible();
     await expect(guest.getByRole('slider', { name: 'Seek position' })).toBeEnabled();
+    await guest.bringToFront();
+    await guest.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect
+      .poll(() => guest.locator('video').evaluate((element: HTMLVideoElement) => element.paused))
+      .toBe(false);
+
+    await host.bringToFront();
+    await expect
+      .poll(() => host.locator('video').evaluate((element: HTMLVideoElement) => element.paused))
+      .toBe(false);
+
+    await expect
+      .poll(
+        () =>
+          host
+            .locator('video')
+            .evaluate(
+              (element: HTMLVideoElement) =>
+                !document.hidden &&
+                element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+                element.videoWidth > 0,
+            ),
+        { timeout: 10_000 },
+      )
+      .toBe(true);
+
+    await expect(host.getByRole('button', { name: 'Ambient lighting' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
     await expect
       .poll(() =>
         host.locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
@@ -46,6 +77,8 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
         }),
       )
       .toBeGreaterThan(0);
+
+    await guest.bringToFront();
     const ambient = guest.getByRole('button', { name: 'Ambient lighting' });
     await ambient.click();
     await expect(ambient).toHaveAttribute('aria-pressed', 'false');
@@ -53,13 +86,6 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
       'aria-pressed',
       'true',
     );
-    await guest.getByRole('button', { name: 'Play', exact: true }).click();
-    await expect
-      .poll(() => guest.locator('video').evaluate((element: HTMLVideoElement) => element.paused))
-      .toBe(false);
-    await expect
-      .poll(() => host.locator('video').evaluate((element: HTMLVideoElement) => element.paused))
-      .toBe(false);
     await expect
       .poll(async () => {
         const times = await Promise.all(
@@ -107,7 +133,7 @@ test('two browsers watch, pause, chat and react together', async ({ browser }) =
     // The cinema, lounge, chat and playlist stay available together; no redundant
     // hide-chat or cinema-focus toggles are exposed in the room.
     const player = host.getByRole('region', { name: 'Video player: sample.webm' });
-    await player.evaluate((element) => {
+    await player.locator('video').evaluate((element) => {
       element.dataset.layoutCheck = 'original';
     });
     await expect(host.getByRole('region', { name: 'Room chat' })).toBeVisible();
