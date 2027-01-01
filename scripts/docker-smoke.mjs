@@ -77,8 +77,21 @@ async function verify(environment) {
   assert.equal(ready.status, 200);
   assert.deepEqual(await ready.json(), {
     status: 'ok',
-    checks: { postgres: 'up', redis: 'up' },
+    checks: { postgres: 'up', redis: 'up', storage: 'up', worker: 'up' },
   });
+  const metrics = await get(api, '/health/metrics');
+  assert.equal(metrics.status, 200);
+  assert.match(await metrics.text(), /mahoura_http_requests_total/);
+  const workerReady = compose(environment, [
+    'exec',
+    '-T',
+    'media-worker',
+    'node',
+    '-e',
+    'fetch("http://127.0.0.1:3002/health/ready").then(async r=>{if(!r.ok)process.exitCode=1;console.log(await r.text())}).catch(()=>process.exitCode=1)',
+  ]);
+  assert.equal(JSON.parse(workerReady).checks.scheduler, 'up');
+  assert.equal(JSON.parse(workerReady).checks.encoder, 'up');
   const proxy = await get(web, '/api/health');
   assert.equal(proxy.status, 200);
   assert.deepEqual(await proxy.json(), { status: 'ok' });
@@ -157,6 +170,20 @@ if (mode === 'both') {
 
     if (exerciseRecovery) {
       // CI only: intentionally interrupt development, never production.
+      compose('dev', ['stop', 'minio']);
+      try {
+        await eventually(async () => {
+          const ready = await fetch('http://127.0.0.1:3001/health/ready', {
+            signal: AbortSignal.timeout(10000),
+          });
+          assert.equal(ready.status, 503);
+          assert.equal((await ready.json()).checks.storage, 'down');
+        });
+        await verify('prod');
+      } finally {
+        compose('dev', ['start', 'minio']);
+      }
+      await eventually(() => verify('dev'));
       compose('dev', ['stop', 'redis']);
       try {
         await eventually(async () => {

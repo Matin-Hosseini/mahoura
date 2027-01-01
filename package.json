@@ -19,7 +19,7 @@
     "party:smoke": "node scripts/party-smoke.mjs",
     "docker:dev:build": "docker compose --env-file .env.dev -f compose.dev.yaml build",
     "docker:dev:up": "docker compose --env-file .env.dev -f compose.dev.yaml up -d --build --wait --wait-timeout 300",
-    "docker:dev:refresh": "docker compose --env-file .env.dev -f compose.dev.yaml build --no-cache web api media-worker && docker compose --env-file .env.dev -f compose.dev.yaml up -d --no-build --force-recreate --wait --wait-timeout 300 web api media-worker",
+    "docker:dev:refresh": "docker compose --env-file .env.dev -f compose.dev.yaml build web api media-worker && docker compose --env-file .env.dev -f compose.dev.yaml up -d --no-build --force-recreate --wait --wait-timeout 300 web api media-worker",
     "docker:dev:watch": "docker compose --env-file .env.dev -f compose.dev.yaml watch --no-up",
     "docker:dev:logs": "docker compose --env-file .env.dev -f compose.dev.yaml logs -f --tail=100 web api media-worker livekit",
     "docker:dev:down": "docker compose --env-file .env.dev -f compose.dev.yaml down",
@@ -30,7 +30,13 @@
     "docker:prod:public:off": "node scripts/docker-prod-public.mjs off",
     "docker:prod:smoke": "node scripts/docker-smoke.mjs prod",
     "docker:prod:logs": "docker compose --env-file .env.prod -f compose.prod.yaml logs -f --tail=100 web api media-worker",
-    "docker:prod:down": "docker compose --env-file .env.prod -f compose.prod.yaml down"
+    "docker:prod:down": "docker compose --env-file .env.prod -f compose.prod.yaml down",
+    "docker:dev:sync": "node scripts/docker-dev-sync.mjs",
+    "party:load": "node scripts/party-load.mjs",
+    "party:worker-recovery": "node scripts/worker-recovery-smoke.mjs",
+    "db:backup": "node scripts/db-backup.mjs backup",
+    "db:restore:rehearse": "node scripts/db-backup.mjs rehearse",
+    "test:e2e:web": "pnpm --filter web exec playwright test"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.4",

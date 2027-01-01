@@ -64,6 +64,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - name: Install browser test dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium with retries
+        run: |
+          for attempt in 1 2 3; do
+            if pnpm --filter web exec playwright install --with-deps chromium; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 15
+          done
       - name: Generate ephemeral CI credentials
         run: node scripts/init-docker-env.mjs
       - name: Validate Compose models
@@ -77,13 +91,37 @@ jobs:
       - name: Verify development containers and LiveKit startup
         run: node scripts/docker-smoke.mjs dev
       - name: Verify private watch party on development
-        run: node scripts/party-smoke.mjs dev
+        run: node scripts/party-smoke.mjs dev --mkv --hls --sync-timeout
+      - name: Verify storage and worker restart recovery
+        run: |
+          sleep 65
+          node scripts/object-storage-smoke.mjs dev
+          node scripts/worker-recovery-smoke.mjs dev
+      - name: Run bounded concurrent room load check
+        run: node scripts/party-load.mjs dev 6 20
+      - name: Verify isolated database restore
+        run: |
+          node scripts/db-backup.mjs backup dev "$RUNNER_TEMP/mahoura-ci.dump"
+          node scripts/db-backup.mjs rehearse dev "$RUNNER_TEMP/mahoura-ci.dump"
+          rm -f "$RUNNER_TEMP/mahoura-ci.dump"
+      - name: Browser watch-party E2E
+        run: |
+          sleep 65
+          pnpm test:e2e:web --retries=1
       - name: Start production stack alongside development
         run: docker compose --env-file .env.prod -f compose.prod.yaml up --build -d --wait --wait-timeout 300
       - name: Verify private watch party on production
         run: node scripts/party-smoke.mjs prod
       - name: Smoke test and verify data isolation
         run: node scripts/docker-smoke.mjs both --exercise-dev-recovery
+      - name: Retain browser traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: apps/web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Print container status on failure
         if: failure()
         run: |
@@ -94,6 +132,3 @@ jobs:
         run: |
           docker compose --env-file .env.dev -f compose.dev.yaml down -v --remove-orphans
           docker compose --env-file .env.prod -f compose.prod.yaml down -v --remove-orphans
-
-# Browser E2E (Playwright) is intentionally disabled until its browser
-# binary can be installed reliably. The NestJS API E2E suite remains active.

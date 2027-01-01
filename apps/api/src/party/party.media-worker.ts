@@ -8,6 +8,7 @@ import type { PartyMediaAssets } from './party.media-assets';
 import { MKV, type Room } from './party.models';
 import { startMkvConversion } from './party.media';
 import { hlsAsset, startHlsPreparation } from './party.hls';
+import { removeStaleEncoderStaging } from './party.staging';
 import { probeMediaDuration } from './party.playback';
 import type { PartyObjectStorage } from './party.storage';
 
@@ -269,43 +270,74 @@ export class PartyMediaWorker {
   // Existing media and local-file uploads may not have been probed at publication.
   // Limit recovery to one asset at a time; FFprobe and S3 downloads stay outside SQL transactions.
   async recoverDuration() {
-    if (!this.enabled || this.closing) return;
+    if (!this.enabled || this.closing || !this.db.pool) return;
     await this.db.ready();
-    const room = await this.db.readOnlyTransaction(async (client) => {
-      const { rows } = await client.query<Room>(
-        `SELECT * FROM party_rooms WHERE video_name IS NOT NULL AND NOT duration_checked
-         AND video_size=uploaded AND NOT upload_pending
-         AND (video_type <> $1 OR video_conversion='ready')
-         AND expires_at > clock_timestamp() ORDER BY id LIMIT 1`,
-        [MKV],
+    // Fence duration input staging against the orphan cleanup and other probes.
+    const connection = await this.db.pool.connect();
+    connection.on('error', () => this.logger.warn('Duration lock connection failed'));
+    try {
+      const lock = await connection.query<{ locked: boolean }>(
+        'SELECT pg_try_advisory_lock(820037) AS locked',
       );
-      return rows[0];
-    });
-    if (!room || this.closing) return;
-    const type = room.video_type === MKV ? 'video/mp4' : room.video_type;
-    if (!type) return;
-    const path =
-      room.video_type === MKV
-        ? this.assets.convertedPath(room.id, room.video_version)
-        : this.assets.activePath(room);
-    await this.assets.withAssetLock(this.assets.objects.key(path), async () => {
-      const input = await this.assets.objects.encoderInput(path);
-      try {
-        const duration = await probeMediaDuration(input.path, type);
-        const changed = await this.db.transaction(async (client) => {
-          const result = await client.query(
-            `UPDATE party_rooms SET video_duration=$3, duration_checked=true, revision=revision+1
-             WHERE id=$1 AND video_version=$2 AND NOT duration_checked
-               AND expires_at > clock_timestamp()`,
-            [room.id, room.video_version, duration],
-          );
-          return !!result.rowCount;
-        });
-        if (changed) this.notify(room.id);
-      } finally {
-        await input.release();
+      if (!lock.rows[0]?.locked || this.closing) return;
+      const room = await this.db.readOnlyTransaction(async (client) => {
+        const { rows } = await client.query<Room>(
+          `SELECT * FROM party_rooms WHERE video_name IS NOT NULL AND NOT duration_checked
+           AND video_size=uploaded AND NOT upload_pending
+           AND (video_type <> $1 OR video_conversion='ready')
+           AND expires_at > clock_timestamp() ORDER BY id LIMIT 1`,
+          [MKV],
+        );
+        return rows[0];
+      });
+      if (!room || this.closing) return;
+      const type = room.video_type === MKV ? 'video/mp4' : room.video_type;
+      if (!type) return;
+      const path =
+        room.video_type === MKV
+          ? this.assets.convertedPath(room.id, room.video_version)
+          : this.assets.activePath(room);
+      await this.assets.withAssetLock(this.assets.objects.key(path), async () => {
+        const input = await this.assets.objects.encoderInput(path);
+        try {
+          const duration = await probeMediaDuration(input.path, type);
+          const changed = await this.db.transaction(async (client) => {
+            const result = await client.query(
+              `UPDATE party_rooms SET video_duration=$3, duration_checked=true, revision=revision+1
+               WHERE id=$1 AND video_version=$2 AND NOT duration_checked
+                 AND expires_at > clock_timestamp()`,
+              [room.id, room.video_version, duration],
+            );
+            return !!result.rowCount;
+          });
+          if (changed) this.notify(room.id);
+        } finally {
+          await input.release();
+        }
+      });
+    } finally {
+      connection.release(true);
+    }
+  }
+
+  async sweepStaging() {
+    if (!this.enabled || this.closing || !this.db.pool) return;
+    await this.db.ready();
+    const connection = await this.db.pool.connect();
+    connection.on('error', () => this.logger.warn('Staging cleanup lock connection failed'));
+    try {
+      for (const key of [820037, 820038, 820039]) {
+        const lock = await connection.query<{ locked: boolean }>(
+          'SELECT pg_try_advisory_lock($1::bigint) AS locked',
+          [key],
+        );
+        if (!lock.rows[0]?.locked || this.closing) return;
       }
-    });
+      const removed = await removeStaleEncoderStaging(this.assets.directory);
+      if (removed) this.logger.log(`Removed ${removed} stale encoder staging entries`);
+    } finally {
+      connection.release(true);
+    }
   }
 
   // Durable room state is the queue: no browser or SSE subscriber is needed.
@@ -346,6 +378,15 @@ export class PartyMediaWorker {
     }
     if (jobs.mkv) this.prepareMkv(jobs.mkv);
     if (jobs.hls) this.prepareHls();
+  }
+
+  metrics() {
+    return [
+      '# TYPE mahoura_media_jobs_active gauge',
+      `mahoura_media_jobs_active{kind="mkv"} ${this.conversion ? 1 : 0}`,
+      `mahoura_media_jobs_active{kind="hls"} ${this.hlsJob ? 1 : 0}`,
+      '',
+    ].join('\n');
   }
 
   async stopRoom(id: string) {

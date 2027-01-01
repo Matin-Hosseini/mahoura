@@ -1,10 +1,17 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DependenciesService, type Readiness } from './dependencies.service';
+import { HttpMetrics } from './http-metrics';
 import { HealthController } from './health.controller';
 
-const healthy: Readiness = { status: 'ok', checks: { postgres: 'up', redis: 'up' } };
-const unhealthy: Readiness = { status: 'unavailable', checks: { postgres: 'down', redis: 'up' } };
+const healthy: Readiness = {
+  status: 'ok',
+  checks: { postgres: 'up', redis: 'up', storage: 'up', worker: 'up' },
+};
+const unhealthy: Readiness = {
+  status: 'unavailable',
+  checks: { postgres: 'down', redis: 'up', storage: 'up', worker: 'up' },
+};
 
 describe('HealthController', () => {
   const check = jest.fn<Promise<Readiness>, []>();
@@ -14,7 +21,7 @@ describe('HealthController', () => {
     check.mockReset();
     const module = await Test.createTestingModule({
       controllers: [HealthController],
-      providers: [{ provide: DependenciesService, useValue: { check } }],
+      providers: [{ provide: DependenciesService, useValue: { check } }, HttpMetrics],
     }).compile();
     controller = module.get(HealthController);
   });
