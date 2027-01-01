@@ -1,12 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
+import type { Role, ParticipantRole } from '../../../../packages/party-contracts';
+export type { Role, ParticipantRole } from '../../../../packages/party-contracts';
 
 export const CHUNK_BYTES = 4 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 5 * 1024 ** 3;
 export const ROOM_HOURS = 24;
 export const reactions = ['❤️', '😂', '😍', '😮', '👏', '🥺'] as const;
-export type Role = 'host' | 'guest';
-export type ParticipantRole = 'owner' | 'moderator' | 'participant';
 export const DEFAULT_MAX_PARTICIPANTS = 8;
 export const MIN_MAX_PARTICIPANTS = 2;
 export const MAX_MAX_PARTICIPANTS = 8;

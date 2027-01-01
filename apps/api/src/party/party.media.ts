@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { MAX_VIDEO_BYTES } from './party.protocol';
 
-// A single background job is scheduled by PartyService. Never execute a shell or
+// A single background job is scheduled by PartyMediaWorker. Never execute a shell or
 // use the client-supplied filename as a path or argument.
 export function startMkvConversion(input: string, output: string) {
   const child = spawn(

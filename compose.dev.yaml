@@ -85,6 +85,11 @@ services:
           path: ./apps/web/tsconfig.json
           target: /workspace/apps/web/tsconfig.json
           initial_sync: true
+        - action: sync+restart
+          path: ./packages/party-contracts
+          target: /workspace/packages/party-contracts
+          initial_sync: true
+
         - action: rebuild
           path: package.json
         - action: rebuild
@@ -149,6 +154,13 @@ services:
       REDIS_PORT: '6379'
       REDIS_PASSWORD: ${DEV_REDIS_PASSWORD:?Run node scripts/init-docker-env.mjs first}
       PARTY_MEDIA_DIR: /var/lib/mahoura/media
+      PARTY_MEDIA_WORKER_MODE: external
+      PARTY_MEDIA_WORKER_URL: http://media-worker:3002
+      PARTY_S3_ENDPOINT: http://minio:9000
+      PARTY_S3_BUCKET: mahoura-media
+      PARTY_S3_REGION: us-east-1
+      PARTY_S3_ACCESS_KEY: mahoura-media
+      PARTY_S3_SECRET_KEY: ${DEV_MINIO_APP_PASSWORD:?Run pnpm docker:env first}
       LIVEKIT_URL: http://livekit:7880
       LIVEKIT_PUBLIC_URL: ws://127.0.0.1:7880
       LIVEKIT_API_KEY: devkey
@@ -160,6 +172,10 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      media-worker:
         condition: service_healthy
       livekit:
         condition: service_started
@@ -205,6 +221,11 @@ services:
           target: /workspace/apps/api/tsconfig.build.json
           initial_sync: true
 
+        - action: sync+restart
+          path: ./packages/party-contracts
+          target: /workspace/packages/party-contracts
+          initial_sync: true
+
         - action: rebuild
           path: package.json
         - action: rebuild
@@ -225,6 +246,123 @@ services:
           path: Dockerfile
         - action: rebuild
           path: .dockerignore
+
+  media-worker:
+    <<: *app
+    image: mahoura-media-worker:dev
+    build:
+      context: .
+      target: api-development
+    command:
+      ['sh', '-ec', 'pnpm --filter api build && exec node apps/api/dist/media-worker-main.js']
+    environment:
+      NODE_ENV: development
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: '5432'
+      POSTGRES_DB: mahoura_dev
+      POSTGRES_USER: mahoura_dev_app
+      POSTGRES_PASSWORD: ${DEV_POSTGRES_APP_PASSWORD:?Run node scripts/init-docker-env.mjs first}
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      REDIS_PASSWORD: ${DEV_REDIS_PASSWORD:?Run node scripts/init-docker-env.mjs first}
+      PARTY_MEDIA_DIR: /var/lib/mahoura/media
+      PARTY_S3_ENDPOINT: http://minio:9000
+      PARTY_S3_BUCKET: mahoura-media
+      PARTY_S3_REGION: us-east-1
+      PARTY_S3_ACCESS_KEY: mahoura-media
+      PARTY_S3_SECRET_KEY: ${DEV_MINIO_APP_PASSWORD:?Run pnpm docker:env first}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    volumes:
+      - media_data:/var/lib/mahoura/media
+    networks: [data]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch("http://127.0.0.1:3002/health/ready",{signal:AbortSignal.timeout(6000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
+      interval: 10s
+      timeout: 7s
+      retries: 6
+      start_period: 90s
+
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./apps/api/src
+          target: /workspace/apps/api/src
+          initial_sync: true
+        - action: sync+restart
+          path: ./packages/party-contracts
+          target: /workspace/packages/party-contracts
+          initial_sync: true
+        - action: sync+restart
+          path: ./apps/api/tsconfig.json
+          target: /workspace/apps/api/tsconfig.json
+          initial_sync: true
+        - action: sync+restart
+          path: ./apps/api/tsconfig.build.json
+          target: /workspace/apps/api/tsconfig.build.json
+          initial_sync: true
+        - action: rebuild
+          path: apps/api/package.json
+        - action: rebuild
+          path: pnpm-lock.yaml
+        - action: rebuild
+          path: Dockerfile
+
+  minio:
+    image: ${MINIO_IMAGE:-mahoura-minio:community-2025-10-15}
+    command: ['server', '/data', '--console-address', ':9001']
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MINIO_ROOT_USER: mahoura-admin
+      MINIO_ROOT_PASSWORD: ${DEV_MINIO_ROOT_PASSWORD:?Run pnpm docker:env first}
+    ports:
+      - '127.0.0.1:9001:9001'
+    volumes:
+      - minio_data:/data
+    networks: [data]
+    healthcheck:
+      test: ['CMD', 'mc', 'ready', 'local']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  minio-init:
+    image: ${MINIO_IMAGE:-mahoura-minio:community-2025-10-15}
+    restart: 'no'
+    entrypoint: ['/bin/sh', '-ec']
+    command:
+      - |-
+        mc alias set store http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        mc mb --ignore-existing store/mahoura-media
+        mc admin user add store mahoura-media "$$MINIO_APP_PASSWORD"
+        mc admin policy create store mahoura-media-rw /policy.json
+        mc admin policy attach store mahoura-media-rw --user mahoura-media ||
+          mc admin user info store mahoura-media | grep -q 'mahoura-media-rw'
+        mc anonymous set none store/mahoura-media
+    environment:
+      MINIO_ROOT_USER: mahoura-admin
+      MINIO_ROOT_PASSWORD: ${DEV_MINIO_ROOT_PASSWORD:?Run pnpm docker:env first}
+      MINIO_APP_PASSWORD: ${DEV_MINIO_APP_PASSWORD:?Run pnpm docker:env first}
+    depends_on:
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./docker/minio/media-policy.json:/policy.json:ro
+    networks: [data]
 
   postgres:
     image: mahoura-postgres:dev
@@ -299,3 +437,4 @@ volumes:
   postgres_data:
   redis_data:
   media_data:
+  minio_data:

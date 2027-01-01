@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   LuArrowRight,
@@ -13,20 +13,12 @@ import {
   LuUserMinus,
   LuUsers,
 } from 'react-icons/lu';
-import {
-  api,
-  ApiError,
-  chunkSize,
-  emojis,
-  roomPath,
-  videoFingerprint,
-  videoType,
-  type Snapshot,
-} from './protocol';
+import { api, emojis, roomPath, type Snapshot } from './protocol';
 import styles from './party.module.css';
-import { followRoom } from './room-stream';
-import { observeBuffering, playbackPlan } from './playback-sync';
-import { CinemaPlayer } from './cinema-player';
+import { useRoomPlayback } from './use-room-playback';
+import { useRoomChat } from './use-room-chat';
+import { useRoomUploads } from './use-room-uploads';
+import { AdaptiveCinemaPlayer } from './adaptive-cinema-player';
 import { Playlist } from './playlist';
 import { CallPanel } from './call-panel';
 import { RoomModeration } from './room-moderation';
@@ -40,286 +32,65 @@ import { RippleButton } from '../ui/ripple-button';
 export function WatchRoom({ id }: { id: string }) {
   const router = useRouter();
   const path = roomPath(id);
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [invite, setInvite] = useState('');
   const [name, setName] = useState('');
-  const [booting, setBooting] = useState(true);
-  const [connected, setConnected] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [message, setMessage] = useState('');
-  const [blocked, setBlocked] = useState(false);
-  const [expiredHold, setExpiredHold] = useState<number>();
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const playerSection = useRef<HTMLElement>(null);
   const playlistSection = useRef<HTMLDivElement>(null);
   const chatSection = useRef<HTMLElement>(null);
-  const [autoNext, setAutoNext] = useState(true);
-  const [queueUploading, setQueueUploading] = useState('');
+  const [autoNextBusy, setAutoNextBusy] = useState(false);
   const [queueBusy, setQueueBusy] = useState(false);
-  const queueLock = useRef(false);
-  const messages = useRef<HTMLDivElement>(null);
-  const followChat = useRef(true);
   const [copied, setCopied] = useState(false);
-  const video = useRef<HTMLVideoElement>(null);
-  const current = useRef<Snapshot | null>(null);
-  const received = useRef(0);
-  const live = useRef(false);
-  const realign = useRef(true);
-  const bufferQueue = useRef(Promise.resolve());
-  const command = useRef(false);
-  const completionPending = useRef(false);
-  const uploadLock = useRef(false);
-  const typingActive = useRef(false);
-  const typingLastSent = useRef(0);
-  const typingTimer = useRef<number | null>(null);
-  const typingQueue = useRef<Promise<void>>(Promise.resolve());
-  const typingSequence = useRef(0);
 
-  const accept = useCallback((value: Snapshot) => {
-    if (
-      current.current &&
-      (value.revision < current.current.revision || value.serverNow < current.current.serverNow)
-    )
-      return false;
-    const previous = current.current?.playback;
-    if (
-      previous?.revision !== value.playback.revision ||
-      previous.changedAt !== value.playback.changedAt
-    )
-      realign.current = true;
-    current.current = value;
-    received.current = performance.now();
-    setSnapshot(value);
-    return true;
-  }, []);
-  const report = (error: unknown) =>
-    setError(error instanceof Error ? error.message : 'Something went wrong.');
-  const publishTyping = useCallback(
-    (typing: boolean) => {
-      // Serialize requests, but discard superseded signals that have not started yet.
-      const sequence = ++typingSequence.current;
-      typingQueue.current = typingQueue.current
-        .catch(() => undefined)
-        .then(async () => {
-          if (sequence !== typingSequence.current) return;
-          await api<{ ok: boolean }>(
-            `${path}/typing`,
-            'POST',
-            { typing },
-            AbortSignal.timeout(2000),
-          );
-        })
-        .catch(() => undefined);
-    },
-    [path],
+  const report = useCallback(
+    (error: unknown) => setError(error instanceof Error ? error.message : 'Something went wrong.'),
+    [],
   );
-  const stopTyping = useCallback(() => {
-    if (typingTimer.current !== null) window.clearTimeout(typingTimer.current);
-    typingTimer.current = null;
-    if (!typingActive.current) return;
-    typingActive.current = false;
-    publishTyping(false);
-  }, [publishTyping]);
-  const updateTyping = useCallback(
-    (value: string) => {
-      if (!value.trim()) {
-        stopTyping();
-        return;
-      }
-      const now = Date.now();
-      if (!typingActive.current || now - typingLastSent.current >= 1600) {
-        typingActive.current = true;
-        typingLastSent.current = now;
-        publishTyping(true);
-      }
-      if (typingTimer.current !== null) window.clearTimeout(typingTimer.current);
-      typingTimer.current = window.setTimeout(stopTyping, 2400);
-    },
-    [publishTyping, stopTyping],
-  );
-
-  useEffect(() => {
-    let active = true;
-    // The invite is a fragment, never part of HTTP requests or referrer URLs.
-    const secret = new URLSearchParams(location.hash.slice(1)).get('invite') ?? '';
-    void api<Snapshot>(path)
-      .then((value) => {
-        if (!active) return;
-        accept(value);
-        history.replaceState(null, '', location.pathname);
-      })
-      .catch(() => {
-        if (active) setInvite(secret);
-      })
-      .finally(() => {
-        if (active) setBooting(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [path, accept]);
-
-  const joined = snapshot !== null;
-  useEffect(() => {
-    if (!joined) return;
-    const heartbeat = () => {
-      void api<{ ok: boolean }>(`${path}/presence`, 'POST', {}, AbortSignal.timeout(5000)).catch(
-        () => undefined,
-      );
-    };
-    heartbeat();
-    const timer = window.setInterval(heartbeat, 60_000);
-    return () => window.clearInterval(timer);
-  }, [joined, path]);
-
-  useEffect(() => {
-    if (!joined) return;
-    return followRoom(path, {
-      accept,
-      connection(online) {
-        live.current = online;
-        if (!online) {
-          realign.current = true;
-          const element = video.current;
-          if (element) {
-            element.playbackRate = 1;
-            element.pause();
-          }
-        }
-        setConnected(online);
-      },
-      ended(message) {
-        current.current = null;
-        setError(message);
-        setSnapshot(null);
-      },
-    });
-  }, [joined, path, accept]);
-
-  const version = snapshot?.video?.version;
-  const revision = snapshot?.playback.revision;
-  const playing = snapshot?.playback.playing;
-  const holdUntil = snapshot?.playback.buffering?.length ? snapshot.playback.changedAt : undefined;
-  const waitingForMe = !!snapshot?.playback.buffering?.includes(snapshot.participantId);
-  const groupPlayback = (snapshot?.participants.length ?? 0) > 1;
-  useEffect(() => {
-    const element = video.current;
-    if (
-      !element ||
-      !connected ||
-      !playing ||
-      (!groupPlayback && !waitingForMe) ||
-      blocked ||
-      version === undefined ||
-      revision === undefined
-    )
-      return;
-    return observeBuffering(
-      element,
-      (waiting) => {
-        // Preserve waiting -> ready order even when the first POST is slow.
-        bufferQueue.current = bufferQueue.current.then(async () => {
-          if (
-            !live.current ||
-            current.current?.playback.revision !== revision ||
-            current.current.video?.version !== version
-          )
-            return;
-          await api(
-            `${path}/playback/buffering`,
-            'POST',
-            {
-              waiting,
-              version,
-              expectedPlaybackRevision: revision,
-            },
-            AbortSignal.timeout(3000),
-          ).catch(() => undefined);
-        });
-      },
-      waitingForMe,
-    );
-  }, [connected, playing, blocked, path, revision, version, waitingForMe, groupPlayback]);
-
-  const startLocal = useCallback((element: HTMLVideoElement) => {
-    void element
-      .play()
-      .then(() => {
-        if (video.current === element) setBlocked(false);
-      })
-      .catch((failure: unknown) => {
-        // pause() and changing the source can interrupt a pending play().
-        if (
-          video.current === element &&
-          failure instanceof Error &&
-          failure.name === 'NotAllowedError'
-        )
-          setBlocked(true);
-      });
-  }, []);
-
-  const synchronize = useCallback(() => {
-    const element = video.current;
-    const state = current.current;
-    if (
-      !live.current ||
-      !element ||
-      !state?.video?.ready ||
-      element.readyState < 1 ||
-      command.current ||
-      !element.getAttribute('src')?.endsWith(`?v=${state.video.version}`)
-    )
-      return;
-    const now = state.serverNow + performance.now() - received.current;
-    const plan = playbackPlan(state.playback, now, element, realign.current);
-    realign.current = false;
-    if (!plan.play && !element.paused) element.pause();
-    if (plan.seek) element.currentTime = plan.target;
-    if (element.playbackRate !== plan.rate) element.playbackRate = plan.rate;
-    if (plan.play && !element.ended && element.paused && !blocked) startLocal(element);
-  }, [blocked, startLocal]);
-  useEffect(() => {
-    synchronize();
-  }, [snapshot, connected, synchronize]);
-  useEffect(() => {
-    const state = current.current;
-    if (!connected || !holdUntil || !state) return;
-    const remaining = holdUntil - state.serverNow - (performance.now() - received.current);
-    const timeout = window.setTimeout(
-      () => {
-        setExpiredHold(holdUntil);
-        synchronize();
-      },
-      Math.max(0, remaining),
-    );
-    return () => window.clearTimeout(timeout);
-  }, [connected, holdUntil, synchronize]);
-  useEffect(() => {
-    if (!connected) return;
-    const timer = window.setInterval(synchronize, 500);
-    return () => window.clearInterval(timer);
-  }, [connected, synchronize]);
-  useEffect(() => () => stopTyping(), [stopTyping]);
-
-  const lastChat = snapshot?.chat.at(-1)?.id;
-  const typingNames = snapshot
-    ? snapshot.participants
-        .filter(
-          (participant) =>
-            participant.id !== snapshot.participantId &&
-            snapshot.typing.participants.includes(participant.id),
-        )
-        .map((participant) => participant.name)
-    : [];
-  const typingKey = typingNames.join('|');
-  useEffect(() => {
-    const list = messages.current;
-    if (list && followChat.current) list.scrollTop = list.scrollHeight;
-  }, [lastChat, typingKey]);
+  const {
+    snapshot,
+    accept,
+    invite,
+    setInvite,
+    booting,
+    connected,
+    blocked,
+    setBlocked,
+    expiredHold,
+    holdUntil,
+    waitingForMe,
+    video,
+    current,
+    live,
+    isCommandPending,
+    beginQueueCommand,
+    finishQueueCommand,
+    setLocalVolume,
+    synchronize,
+    control,
+    unlock,
+  } = useRoomPlayback({ path, setError, setBusy, report });
+  const {
+    message,
+    setMessage,
+    messages,
+    updateChatScroll,
+    typingNames,
+    stopTyping,
+    updateTyping,
+    send,
+  } = useRoomChat({ path, snapshot, setError, report });
+  const {
+    uploading,
+    progress,
+    queueUploading,
+    uploadLock,
+    queueLock,
+    upload,
+    cancelUpload,
+    enqueue,
+  } = useRoomUploads({ path, current, accept, busy, setBusy, setError, report });
 
   async function join(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -337,108 +108,13 @@ export function WatchRoom({ id }: { id: string }) {
     }
   }
 
-  async function upload(file: File) {
-    if (uploadLock.current || queueLock.current) return;
-    uploadLock.current = true;
-    setUploading(true);
-    setError('');
-    try {
-      const type = videoType(file.name);
-      if (!type || file.size < 1 || file.size > 5 * 1024 ** 3)
-        throw new Error('Choose an MP4, WebM or MKV file up to 5 GiB.');
-      const state = await api<Snapshot>(`${path}/video`, 'POST', {
-        name: file.name,
-        size: file.size,
-        type,
-        fingerprint: await videoFingerprint(file),
-      });
-      accept(state);
-      if (!state.video) throw new Error('Video reservation is missing.');
-      const version = state.video.version;
-      let offset = state.video.uploaded;
-      setProgress(offset / file.size);
-      while (offset < file.size) {
-        const chunk = file.slice(offset, offset + chunkSize);
-        const response = await fetch(`${path}/video?offset=${offset}&v=${version}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: chunk,
-        });
-        if (!response.ok) throw new Error('Upload interrupted. Select the same file to resume.');
-        const result = (await response.json()) as { uploaded: number };
-        if (result.uploaded !== offset + chunk.size) throw new Error('Unexpected upload offset.');
-        offset = result.uploaded;
-        setProgress(offset / file.size);
-      }
-      accept(await api<Snapshot>(path));
-    } catch (error) {
-      report(error);
-    } finally {
-      uploadLock.current = false;
-      setUploading(false);
-    }
-  }
-
-  async function enqueue(files: File[]) {
-    if (uploadLock.current || queueLock.current || !files.length) return;
-    queueLock.current = true;
-    setError('');
-    try {
-      for (const file of files) {
-        setQueueUploading(file.name);
-        const type = videoType(file.name);
-        if (!type || file.size < 1 || file.size > 5 * 1024 ** 3)
-          throw new Error('Choose MP4, WebM or MKV files up to 5 GiB each.');
-        const item = await api<{ id: string; uploaded: number }>(`${path}/queue`, 'POST', {
-          name: file.name,
-          size: file.size,
-          type,
-          fingerprint: await videoFingerprint(file),
-        });
-        let offset = item.uploaded;
-        accept(await api<Snapshot>(path));
-        while (offset < file.size) {
-          const chunk = file.slice(offset, offset + chunkSize);
-          const response = await fetch(`${path}/queue/${item.id}?offset=${offset}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/octet-stream' },
-            body: chunk,
-          });
-          if (!response.ok)
-            throw new Error('Upload interrupted. Add the same file again to resume.');
-          const result = (await response.json()) as { uploaded: number };
-          if (result.uploaded !== offset + chunk.size) throw new Error('Unexpected upload offset.');
-          offset = result.uploaded;
-        }
-        const state = await api<Snapshot>(path);
-        accept(state);
-        // Adding a batch to an empty room loads the first uploaded film; the
-        // remaining files continue uploading while that film is available.
-        const first = state.queue[0];
-        if (!state.video && first && first.uploaded === first.size) {
-          accept(
-            await api<Snapshot>(`${path}/queue/select`, 'POST', {
-              id: first.id,
-              version: 0,
-            }),
-          );
-        }
-      }
-    } catch (error) {
-      report(error);
-    } finally {
-      queueLock.current = false;
-      setQueueUploading('');
-    }
-  }
-
   async function queueAction(
     action: 'select' | 'move' | 'remove',
     filmId: string,
     direction?: number,
   ) {
     const state = current.current;
-    if (!state || command.current || queueBusy) return;
+    if (!state || isCommandPending() || queueBusy) return;
     if (action !== 'select' && !state.permissions.manageMedia) return;
     if (action === 'remove' && queueLock.current) return;
     if (action === 'select' && uploadLock.current) return;
@@ -449,7 +125,7 @@ export function WatchRoom({ id }: { id: string }) {
       !window.confirm('Start this film now? The current film will be removed.')
     )
       return;
-    command.current = true;
+    if (!beginQueueCommand()) return;
     setQueueBusy(true);
     setError('');
     try {
@@ -457,7 +133,7 @@ export function WatchRoom({ id }: { id: string }) {
         accept(
           await api<Snapshot>(`${path}/queue/select`, 'POST', {
             id: filmId,
-            version: state.video?.version ?? 0,
+            version: state.video?.version ?? state.videoVersion ?? 0,
           }),
         );
       } else if (action === 'move') {
@@ -468,120 +144,21 @@ export function WatchRoom({ id }: { id: string }) {
     } catch (error) {
       report(error);
     } finally {
-      command.current = false;
       setQueueBusy(false);
-      if (completionPending.current) {
-        completionPending.current = false;
-        if (current.current?.video?.version === state.video?.version && video.current?.ended)
-          void control(false, undefined, true);
-      }
-      synchronize();
+      finishQueueCommand(state.video?.version);
     }
   }
 
-  async function control(playing: boolean, at?: number, completed = false) {
-    const element = video.current;
-    const state = current.current;
-    if (
-      !element ||
-      !state?.video?.ready ||
-      !element.getAttribute('src')?.endsWith(`?v=${state.video.version}`)
-    )
-      return;
-    if (!live.current) return;
-    const version = state.video.version;
-    if (command.current) {
-      if (completed) completionPending.current = true;
-      return;
-    }
-    command.current = true;
-    setBusy(true);
+  async function changeAutoNext(enabled: boolean) {
+    if (!current.current?.permissions.manageMedia || !live.current || autoNextBusy) return;
+    setAutoNextBusy(true);
     setError('');
-    const next = Math.max(0, Math.min(element.duration || 0, at ?? element.currentTime));
-    // Start play inside the click gesture; revert to the authoritative state on failure.
-    if (at !== undefined) element.currentTime = next;
-    element.playbackRate = 1;
-    if (playing) startLocal(element);
-    else element.pause();
     try {
-      const updated = await api<Snapshot>(
-        `${path}/playback`,
-        'POST',
-        {
-          playing,
-          position: next,
-          completed,
-          version,
-          expectedPlaybackRevision: state.playback.revision,
-        },
-        AbortSignal.timeout(8000),
-      );
-      accept(updated);
-      const first = updated.queue?.[0];
-      if (
-        completed &&
-        state.permissions.manageMedia &&
-        autoNext &&
-        first &&
-        first.uploaded === first.size
-      ) {
-        accept(
-          await api<Snapshot>(`${path}/queue/select`, 'POST', {
-            id: first.id,
-            version,
-            onlyIfCompleted: true,
-          }),
-        );
-      }
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        try {
-          accept(await api<Snapshot>(path));
-          setError('The room changed while your command was being sent. Latest state restored.');
-        } catch (refreshError) {
-          report(refreshError);
-        }
-      } else {
-        report(error);
-      }
+      accept(await api<Snapshot>(`${path}/playback/auto-next`, 'PATCH', { enabled }));
+    } catch (reason) {
+      report(reason);
     } finally {
-      command.current = false;
-      setBusy(false);
-      const shouldComplete = completionPending.current;
-      completionPending.current = false;
-      if (
-        shouldComplete &&
-        !completed &&
-        current.current?.video?.version === version &&
-        video.current?.ended
-      )
-        void control(false, undefined, true);
-      else synchronize();
-    }
-  }
-
-  function unlock() {
-    const element = video.current;
-    if (!element || !live.current) return;
-    void element
-      .play()
-      .then(() => {
-        setBlocked(false);
-        if (!live.current || !current.current?.playback.playing) element.pause();
-        synchronize();
-      })
-      .catch(() => setBlocked(true));
-  }
-
-  async function send(kind: 'chat' | 'reaction', content: string) {
-    if (kind === 'chat') stopTyping();
-    setError('');
-    try {
-      if (kind === 'chat') await typingQueue.current;
-      await api(`${path}/${kind}`, 'POST', { content });
-      if (kind === 'chat') setMessage((previous) => (previous === content ? '' : previous));
-    } catch (error) {
-      report(error);
+      setAutoNextBusy(false);
     }
   }
 
@@ -833,13 +410,28 @@ export function WatchRoom({ id }: { id: string }) {
 
       <div className={styles.roomGrid}>
         <section ref={playerSection} className={styles.cinema} aria-label="Cinema screen">
+          {host && snapshot.video && !ready && snapshot.video.uploaded < snapshot.video.size && (
+            <button
+              type="button"
+              className={styles.secondary}
+              disabled={!connected || busy}
+              onClick={() => void cancelUpload()}
+            >
+              Cancel upload
+            </button>
+          )}
           {ready ? (
-            <CinemaPlayer
+            <AdaptiveCinemaPlayer
               key={`${id}:${snapshot.video?.version}`}
               video={video}
               src={`${path}/video?v=${snapshot.video?.version ?? 0}`}
               title={snapshot.video?.name ?? 'Film'}
+              hlsStatus={snapshot.video?.hlsStatus}
+              roomPath={path}
+              version={snapshot.video?.version ?? 0}
+              onPrepared={accept}
               host={host}
+              serverCompletes={typeof snapshot.video?.duration === 'number'}
               playing={snapshot.playback.playing}
               disabled={busy || queueBusy || !connected}
               connected={connected}
@@ -859,10 +451,7 @@ export function WatchRoom({ id }: { id: string }) {
               onVolume={(value, silence) => {
                 setVolume(value);
                 setMuted(silence);
-                if (video.current) {
-                  video.current.volume = value;
-                  video.current.muted = silence;
-                }
+                setLocalVolume(value, silence);
               }}
               onNext={() => {
                 if (nextFilm) void queueAction('select', nextFilm.id);
@@ -870,7 +459,7 @@ export function WatchRoom({ id }: { id: string }) {
               onError={setError}
             >
               {reactionOverlay}
-            </CinemaPlayer>
+            </AdaptiveCinemaPlayer>
           ) : (
             <div className={styles.screen}>
               {!snapshot.video && !uploading && (
@@ -1008,8 +597,9 @@ export function WatchRoom({ id }: { id: string }) {
                 uploading={uploading}
                 queueUploading={queueUploading}
                 canSelect={canSelect}
-                autoNext={autoNext}
-                onAutoNext={setAutoNext}
+                autoNext={snapshot.autoNext ?? true}
+                onAutoNext={(enabled) => void changeAutoNext(enabled)}
+                autoNextBusy={autoNextBusy}
                 onAdd={(files) => {
                   void enqueue(files);
                 }}
@@ -1164,10 +754,7 @@ export function WatchRoom({ id }: { id: string }) {
               className={styles.messages}
               role="log"
               aria-live="polite"
-              onScroll={(event) => {
-                const list = event.currentTarget;
-                followChat.current = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
-              }}
+              onScroll={(event) => updateChatScroll(event.currentTarget)}
             >
               {snapshot.chat.length ? (
                 snapshot.chat.map((event) => (

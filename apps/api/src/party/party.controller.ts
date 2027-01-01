@@ -17,6 +17,7 @@ import {
 import type { Request, Response } from 'express';
 import { CHUNK_BYTES, requiredVideoVersion, validId } from './party.protocol';
 import { PartyService } from './party.service';
+import { sendPartyAsset } from './party.asset-response';
 
 const cookieName = (id: string) => `mahoura_room_${id}`;
 function credential(req: Request, id: string) {
@@ -43,7 +44,11 @@ export class PartyController {
   @Post()
   @Header('Cache-Control', 'no-store')
   async create(@Body() body: Record<string, unknown>, @Res({ passthrough: true }) res: Response) {
-    const { id, hostToken } = await this.party.create(body?.name, body?.maxParticipants);
+    const { id, hostToken } = await this.party.create(
+      body?.name,
+      body?.maxParticipants,
+      body?.creationKey,
+    );
     session(res, id, hostToken);
     return { id };
   }
@@ -64,6 +69,18 @@ export class PartyController {
   @Header('Cache-Control', 'no-store')
   snapshot(@Param('id') id: string, @Req() req: Request) {
     return this.party.snapshot(id, credential(req, id));
+  }
+
+  @Get(':id/clock')
+  @Header('Cache-Control', 'no-store')
+  clock(@Param('id') id: string, @Req() req: Request) {
+    return this.party.clock(id, credential(req, id));
+  }
+
+  @Patch(':id/playback/auto-next')
+  @Header('Cache-Control', 'no-store')
+  setAutoNext(@Param('id') id: string, @Req() req: Request, @Body() body: Record<string, unknown>) {
+    return this.party.setAutoNext(id, credential(req, id), body?.enabled);
   }
 
   @Get(':id/events')
@@ -141,6 +158,12 @@ export class PartyController {
     return this.party.reserve(id, credential(req, id), body ?? {});
   }
 
+  @Delete(':id/video')
+  @Header('Cache-Control', 'no-store')
+  cancelUpload(@Param('id') id: string, @Req() req: Request, @Query('v') version: string) {
+    return this.party.cancelUpload(id, credential(req, id), requiredVideoVersion(version));
+  }
+
   @Post(':id/queue')
   @HttpCode(200)
   enqueue(@Param('id') id: string, @Req() req: Request, @Body() body: Record<string, unknown>) {
@@ -209,6 +232,30 @@ export class PartyController {
     return this.party.upload(id, credential(req, id), Number(offset), bytes, currentVersion);
   }
 
+  @Post(':id/hls')
+  @Header('Cache-Control', 'no-store')
+  @HttpCode(200)
+  requestHls(@Param('id') id: string, @Req() req: Request, @Body() body: Record<string, unknown>) {
+    return this.party.requestHls(id, credential(req, id), body ?? {});
+  }
+
+  @Get(':id/hls/:version/:asset')
+  async hls(
+    @Param('id') id: string,
+    @Param('version') version: string,
+    @Param('asset') asset: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const media = await this.party.hlsMedia(
+      id,
+      credential(req, id),
+      requiredVideoVersion(version),
+      asset,
+    );
+    await sendPartyAsset(media, req, res);
+  }
+
   @Get(':id/video')
   async video(
     @Param('id') id: string,
@@ -217,23 +264,7 @@ export class PartyController {
     @Res() res: Response,
   ) {
     const media = await this.party.media(id, credential(req, id), requiredVideoVersion(version));
-    res.set({
-      'Content-Type': media.type,
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'private, no-store',
-    });
-    // Express streams the file and implements byte ranges / HEAD / 416.
-    res.sendFile(
-      media.path,
-      { cacheControl: false, lastModified: false, acceptRanges: true, dotfiles: 'allow' },
-      (error) => {
-        if (!error) return;
-        if (!res.headersSent) {
-          const status = 'status' in error && typeof error.status === 'number' ? error.status : 404;
-          res.status(status >= 400 && status <= 599 ? status : 404).end();
-        } else if (!res.destroyed) res.destroy();
-      },
-    );
+    await sendPartyAsset(media, req, res);
   }
 
   @Post(':id/playback/buffering')

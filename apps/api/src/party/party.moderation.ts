@@ -1,11 +1,7 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import type { ParticipantRole } from './party.protocol';
-
-export type MediaPermissions = {
-  microphone: boolean;
-  camera: boolean;
-  screenShare: boolean;
-};
+import type { MediaPermissions } from '../../../../packages/party-contracts';
+export type { MediaPermissions } from '../../../../packages/party-contracts';
 export type MediaSource = keyof MediaPermissions;
 
 export const defaultMediaPermissions: MediaPermissions = {

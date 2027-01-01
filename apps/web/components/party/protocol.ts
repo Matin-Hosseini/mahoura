@@ -1,80 +1,6 @@
-export type PartyEvent = {
-  id: string;
-  role: 'host' | 'guest';
-  content: string;
-  created_at: string;
-  participant_id: string | null;
-  participant_name: string | null;
-};
-export type MediaPermissions = {
-  microphone: boolean;
-  camera: boolean;
-  screenShare: boolean;
-};
-export type Snapshot = {
-  id: string;
-  role: 'host' | 'guest';
-  participantId: string;
-  participantRole: 'owner' | 'moderator' | 'participant';
-  permissions: {
-    manageMedia: boolean;
-    manageParticipants: boolean;
-    createInvites: boolean;
-    closeRoom: boolean;
-    groupCall: boolean;
-  };
-  roomLocked?: boolean;
-  moderationLog?: {
-    id: string;
-    actorName: string;
-    targetName: string | null;
-    action: string;
-    createdAt: string;
-  }[];
-  participants: {
-    id: string;
-    name: string;
-    role: 'owner' | 'moderator' | 'participant';
-    joinedAt: string;
-    mediaPermissions?: MediaPermissions;
-  }[];
-  maxParticipants: number;
-  invites: {
-    id: string;
-    role: 'moderator' | 'participant';
-    maxUses: number;
-    uses: number;
-    expiresAt: string;
-    revoked: boolean;
-  }[];
-  hostName: string;
-  guestName: string | null;
-  revision: number;
-  expiresAt: string;
-  serverNow: number;
-  invite?: string;
-  video: {
-    name: string;
-    version: number;
-    completed: boolean;
-    size: number;
-    uploaded: number;
-    ready: boolean;
-    processing: boolean;
-    failed: boolean;
-  } | null;
-  queue: { id: string; name: string; type: string; size: number; uploaded: number }[];
-  playback: {
-    buffering?: string[];
-    playing: boolean;
-    position: number;
-    changedAt: number;
-    revision: number;
-  };
-  chat: PartyEvent[];
-  reactions: PartyEvent[];
-  typing: { host: boolean; guest: boolean; participants: string[] };
-};
+import type { Snapshot } from '../../../../packages/party-contracts';
+export type { Snapshot, PartyEvent, MediaPermissions } from '../../../../packages/party-contracts';
+
 export const emojis = ['❤️', '😂', '😍', '😮', '👏', '🥺'];
 export function videoType(name: string) {
   if (/\.mp4$/i.test(name)) return 'video/mp4';
@@ -101,14 +27,27 @@ export async function api<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetch(path, {
-    method,
-    cache: 'no-store',
-    signal,
-    ...(body === undefined
-      ? {}
-      : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  });
+  const request = (payload: unknown) =>
+    fetch(path, {
+      method,
+      cache: 'no-store',
+      signal,
+      ...(payload === undefined
+        ? {}
+        : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+    });
+  let response = await request(body);
+  if (
+    response.status === 403 &&
+    path === '/api/party/rooms' &&
+    method === 'POST' &&
+    body !== null &&
+    typeof body === 'object' &&
+    typeof window !== 'undefined'
+  ) {
+    const creationKey = window.prompt('Enter the room creation access key.');
+    if (creationKey) response = await request({ ...body, creationKey });
+  }
   if (!response.ok) {
     let message = `Request failed (${response.status}).`;
     try {

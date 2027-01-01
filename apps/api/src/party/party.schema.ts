@@ -1,4 +1,6 @@
-// Versioned, idempotent schema migrations. Run inside an advisory-locked transaction.
+import type { PoolClient } from 'pg';
+
+// Version 1 is the frozen, idempotent baseline for both fresh and existing databases.
 export const PARTY_SCHEMA = `
 CREATE TABLE IF NOT EXISTS party_rooms (
   id uuid PRIMARY KEY,
@@ -27,9 +29,15 @@ CREATE TABLE IF NOT EXISTS party_rooms (
 );
 -- Idempotent migrations for existing development and production databases.
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS room_locked boolean NOT NULL DEFAULT false;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS upload_pending boolean NOT NULL DEFAULT false;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS auto_next boolean NOT NULL DEFAULT true;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_duration double precision;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS duration_checked boolean NOT NULL DEFAULT false;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS buffering_ids uuid[] NOT NULL DEFAULT '{}';
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS buffer_again_at timestamptz;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_conversion text;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS hls_status text;
+ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS hls_version integer;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_version integer NOT NULL DEFAULT 0;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS video_completed boolean NOT NULL DEFAULT false;
 ALTER TABLE party_rooms ADD COLUMN IF NOT EXISTS active_media_id uuid;
@@ -120,6 +128,9 @@ CREATE TABLE IF NOT EXISTS party_queue (
   uploaded bigint NOT NULL DEFAULT 0,
   CHECK (uploaded >= 0 AND uploaded <= size)
 );
+ALTER TABLE party_queue ADD COLUMN IF NOT EXISTS upload_pending boolean NOT NULL DEFAULT false;
+ALTER TABLE party_queue ADD COLUMN IF NOT EXISTS duration double precision;
+ALTER TABLE party_queue ADD COLUMN IF NOT EXISTS duration_checked boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS party_queue_order ON party_queue (room_id, ordinal);
 CREATE INDEX IF NOT EXISTS party_rooms_expiry ON party_rooms (expires_at);
 CREATE TABLE IF NOT EXISTS party_events (
@@ -134,4 +145,33 @@ ALTER TABLE party_events ADD COLUMN IF NOT EXISTS participant_id uuid REFERENCES
 ALTER TABLE party_events ADD COLUMN IF NOT EXISTS participant_name text;
 CREATE INDEX IF NOT EXISTS party_events_room ON party_events (room_id, kind, id DESC);
 CREATE INDEX IF NOT EXISTS party_events_participant_rate ON party_events (room_id, participant_id, kind, created_at DESC);
+CREATE TABLE IF NOT EXISTS party_object_deletions (
+  object_key text PRIMARY KEY,
+  is_prefix boolean NOT NULL,
+  queued_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
 `;
+
+const migrations = [{ version: 1, sql: PARTY_SCHEMA }] as const;
+
+// Caller must hold the schema advisory transaction lock. Record a version only
+// after its SQL succeeds; PostgreSQL rolls back both on any failure.
+export async function migratePartySchema(client: PoolClient): Promise<void> {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS party_schema_migrations (
+      version integer PRIMARY KEY CHECK (version > 0),
+      applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+    )
+  `);
+  const result = await client.query<{ version: number }>(
+    'SELECT version FROM party_schema_migrations ORDER BY version',
+  );
+  const applied = new Set(result.rows.map((row) => row.version));
+  for (const migration of migrations) {
+    if (applied.has(migration.version)) continue;
+    await client.query(migration.sql);
+    await client.query('INSERT INTO party_schema_migrations(version) VALUES($1)', [
+      migration.version,
+    ]);
+  }
+}

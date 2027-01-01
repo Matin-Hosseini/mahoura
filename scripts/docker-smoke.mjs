@@ -56,6 +56,15 @@ async function verify(environment) {
     ]);
     assert.match(livekitCheck, /LiveKit authenticated API OK/);
   }
+  const minioCheck = compose(environment, [
+    'exec',
+    '-T',
+    'api',
+    'sh',
+    '-lc',
+    `cd ${environment === 'dev' ? '/workspace/apps/api' : '/app'} && node --input-type=module -e 'import { S3Client, HeadBucketCommand } from "@aws-sdk/client-s3"; const client = new S3Client({endpoint:process.env.PARTY_S3_ENDPOINT,region:process.env.PARTY_S3_REGION,forcePathStyle:true,credentials:{accessKeyId:process.env.PARTY_S3_ACCESS_KEY,secretAccessKey:process.env.PARTY_S3_SECRET_KEY}}); try { await client.send(new HeadBucketCommand({Bucket:process.env.PARTY_S3_BUCKET})); console.log("Object storage authenticated API OK"); } finally { client.destroy(); }'`,
+  ]);
+  assert.match(minioCheck, /Object storage authenticated API OK/);
   const get = (port, path) =>
     fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(10000) });
   const page = await get(web, '/');
@@ -68,16 +77,39 @@ async function verify(environment) {
   assert.equal(ready.status, 200);
   assert.deepEqual(await ready.json(), {
     status: 'ok',
-    checks: { postgres: 'up', redis: 'up' },
+    checks: { postgres: 'up', redis: 'up', storage: 'up', worker: 'up' },
   });
+  const metrics = await get(api, '/health/metrics');
+  assert.equal(metrics.status, 200);
+  assert.match(await metrics.text(), /mahoura_http_requests_total/);
+  const workerReady = compose(environment, [
+    'exec',
+    '-T',
+    'media-worker',
+    'node',
+    '-e',
+    'fetch("http://127.0.0.1:3002/health/ready").then(async r=>{if(!r.ok)process.exitCode=1;console.log(await r.text())}).catch(()=>process.exitCode=1)',
+  ]);
+  assert.equal(JSON.parse(workerReady).checks.scheduler, 'up');
+  assert.equal(JSON.parse(workerReady).checks.encoder, 'up');
   const proxy = await get(web, '/api/health');
   assert.equal(proxy.status, 200);
   assert.deepEqual(await proxy.json(), { status: 'ok' });
-  for (const service of ['web', 'api']) {
+  for (const service of ['web', 'api', 'media-worker']) {
     assert.notEqual(compose(environment, ['exec', '-T', service, 'id', '-u']), '0');
   }
+  assert.match(
+    compose(environment, ['exec', '-T', 'media-worker', 'ffmpeg', '-version']),
+    /ffmpeg version/,
+  );
+  await eventually(() => {
+    assert.equal(
+      sql(environment, 'SELECT count(*) FROM party_schema_migrations WHERE version=1'),
+      '1',
+    );
+  });
   console.log(
-    `${environment}: web, API, PostgreSQL, Redis${livekitPort ? ', authenticated LiveKit SFU API' : ''} and non-root runtime OK.`,
+    `${environment}: web, API, media worker, PostgreSQL, Redis${livekitPort ? ', authenticated LiveKit SFU API' : ''} and non-root runtime OK.`,
   );
 }
 
@@ -138,6 +170,20 @@ if (mode === 'both') {
 
     if (exerciseRecovery) {
       // CI only: intentionally interrupt development, never production.
+      compose('dev', ['stop', 'minio']);
+      try {
+        await eventually(async () => {
+          const ready = await fetch('http://127.0.0.1:3001/health/ready', {
+            signal: AbortSignal.timeout(10000),
+          });
+          assert.equal(ready.status, 503);
+          assert.equal((await ready.json()).checks.storage, 'down');
+        });
+        await verify('prod');
+      } finally {
+        compose('dev', ['start', 'minio']);
+      }
+      await eventually(() => verify('dev'));
       compose('dev', ['stop', 'redis']);
       try {
         await eventually(async () => {

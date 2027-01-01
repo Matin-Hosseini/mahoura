@@ -38,7 +38,7 @@ export function CreateRoom() {
             <LuHeart aria-hidden="true" /> Your private movie night
           </span>
           <h1 id="home-title">
-            Different places.
+            Different places. hello
             <span>One little cinema.</span>
           </h1>
           <p className={styles.description}>

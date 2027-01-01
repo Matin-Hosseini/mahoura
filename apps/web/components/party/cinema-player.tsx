@@ -53,6 +53,7 @@ type Props = {
   src: string;
   title: string;
   host: boolean;
+  serverCompletes?: boolean;
   playing: boolean;
   disabled: boolean;
   blocked: boolean;
@@ -94,6 +95,7 @@ export function CinemaPlayer({
   src,
   title,
   host,
+  serverCompletes = false,
   playing,
   disabled,
   blocked,
@@ -396,6 +398,7 @@ export function CinemaPlayer({
         <video
           ref={video}
           src={src}
+          data-film-src={src}
           data-fit={videoFit}
           playsInline
           preload={playing ? 'auto' : 'metadata'}
@@ -422,7 +425,7 @@ export function CinemaPlayer({
           }}
           onCanPlay={() => setWaiting(false)}
           onEnded={() => {
-            if (host) onControl(false, undefined, true);
+            if (host && !serverCompletes) onControl(false, undefined, true);
           }}
           onError={(event) => {
             const error = event.currentTarget.error;
