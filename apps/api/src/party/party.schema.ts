@@ -1,4 +1,6 @@
-// Versioned, idempotent schema migrations. Run inside an advisory-locked transaction.
+import type { PoolClient } from 'pg';
+
+// Version 1 is the frozen, idempotent baseline for both fresh and existing databases.
 export const PARTY_SCHEMA = `
 CREATE TABLE IF NOT EXISTS party_rooms (
   id uuid PRIMARY KEY,
@@ -149,3 +151,27 @@ CREATE TABLE IF NOT EXISTS party_object_deletions (
   queued_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 `;
+
+const migrations = [{ version: 1, sql: PARTY_SCHEMA }] as const;
+
+// Caller must hold the schema advisory transaction lock. Record a version only
+// after its SQL succeeds; PostgreSQL rolls back both on any failure.
+export async function migratePartySchema(client: PoolClient): Promise<void> {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS party_schema_migrations (
+      version integer PRIMARY KEY CHECK (version > 0),
+      applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+    )
+  `);
+  const result = await client.query<{ version: number }>(
+    'SELECT version FROM party_schema_migrations ORDER BY version',
+  );
+  const applied = new Set(result.rows.map((row) => row.version));
+  for (const migration of migrations) {
+    if (applied.has(migration.version)) continue;
+    await client.query(migration.sql);
+    await client.query('INSERT INTO party_schema_migrations(version) VALUES($1)', [
+      migration.version,
+    ]);
+  }
+}
