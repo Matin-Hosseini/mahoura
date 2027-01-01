@@ -82,11 +82,21 @@ async function verify(environment) {
   const proxy = await get(web, '/api/health');
   assert.equal(proxy.status, 200);
   assert.deepEqual(await proxy.json(), { status: 'ok' });
-  for (const service of ['web', 'api']) {
+  for (const service of ['web', 'api', 'media-worker']) {
     assert.notEqual(compose(environment, ['exec', '-T', service, 'id', '-u']), '0');
   }
+  assert.match(
+    compose(environment, ['exec', '-T', 'media-worker', 'ffmpeg', '-version']),
+    /ffmpeg version/,
+  );
+  await eventually(() => {
+    assert.equal(
+      sql(environment, 'SELECT count(*) FROM party_schema_migrations WHERE version=1'),
+      '1',
+    );
+  });
   console.log(
-    `${environment}: web, API, PostgreSQL, Redis${livekitPort ? ', authenticated LiveKit SFU API' : ''} and non-root runtime OK.`,
+    `${environment}: web, API, media worker, PostgreSQL, Redis${livekitPort ? ', authenticated LiveKit SFU API' : ''} and non-root runtime OK.`,
   );
 }
 

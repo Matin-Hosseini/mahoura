@@ -64,6 +64,7 @@ services:
       REDIS_PORT: '6379'
       REDIS_PASSWORD: ${PROD_REDIS_PASSWORD:?Run node scripts/init-docker-env.mjs first}
       PARTY_MEDIA_DIR: /var/lib/mahoura/media
+      PARTY_MEDIA_WORKER_MODE: external
       PARTY_CREATE_KEY: ${PARTY_CREATE_KEY:-}
       PARTY_S3_ENDPOINT: http://minio:9000
       PARTY_S3_BUCKET: mahoura-media
@@ -98,6 +99,40 @@ services:
       timeout: 7s
       retries: 6
       start_period: 20s
+
+  media-worker:
+    <<: *app
+    image: mahoura-media-worker:prod
+    build:
+      context: .
+      target: api-production
+    command: ['node', 'dist/media-worker-main.js']
+    environment:
+      NODE_ENV: production
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: '5432'
+      POSTGRES_DB: mahoura_prod
+      POSTGRES_USER: mahoura_prod_app
+      POSTGRES_PASSWORD: ${PROD_POSTGRES_APP_PASSWORD:?Run node scripts/init-docker-env.mjs first}
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      REDIS_PASSWORD: ${PROD_REDIS_PASSWORD:?Run node scripts/init-docker-env.mjs first}
+      PARTY_MEDIA_DIR: /var/lib/mahoura/media
+      PARTY_S3_ENDPOINT: http://minio:9000
+      PARTY_S3_BUCKET: mahoura-media
+      PARTY_S3_REGION: us-east-1
+      PARTY_S3_ACCESS_KEY: mahoura-media
+      PARTY_S3_SECRET_KEY: ${PROD_MINIO_APP_PASSWORD:?Run pnpm docker:env first}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    volumes:
+      - media_data:/var/lib/mahoura/media
+    networks: [data]
 
   minio:
     image: ${MINIO_IMAGE:-mahoura-minio:community-2025-10-15}
